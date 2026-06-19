@@ -1,8 +1,8 @@
 [package]
 name = "linefault"
 version = "0.1.0"
-authors = ["authors go here"]
-description = "description goes here"
+authors = ["Deendayal Kumawat"]
+description = "Rust crate using dylint, detects cache-line false sharing risk in concurrent structs"
 edition = "2024"
 publish = false
 
