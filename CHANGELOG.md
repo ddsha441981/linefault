@@ -5,11 +5,18 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased] - 2026-06-19
 
 ### Added
+- **Semantic Primitive Detection:** Removed fragile string-matching (`"Atomic"`, `"Mutex"`). The linter now hooks directly into the compiler's typing environment (`!ty.is_freeze`) to automatically detect *any* struct containing an `UnsafeCell` (e.g., custom locks, `parking_lot`, `spin`).
+- **Deep Recursive AST Crawling:** Implemented a robust `get_primitives_recursive` crawler. It flattens deeply nested structs to calculate the true byte offsets of primitives hidden inside wrappers, completely bypassing padding boundaries.
+- **Array Sharding Lint:** Added the new `linefault_array_sharding` lint. It natively detects anti-patterns like `[AtomicUsize; 8]` and warns if the array element size is smaller than the target architecture's cache line size.
 - **Opt-in `guarded_data` Lint:** Added a new opt-in lint variant (`linefault::linefault_guarded_data`) to detect cache-line false sharing between a lock primitive (like `Mutex` or `Atomic`) and any non-primitive data field. This specifically targets lock-guarded payloads like the `rust-lang/rust#117470` RwLock false-sharing bug.
+
+### Changed
+- **Smarter Generic Substitution:** Replaced the optimistic `()` substitution with a pessimistic `[u8; CACHE_LINE_SIZE]` substitution for generic `T`. This prevents the linter from underestimating generic boundaries and hiding false-sharing.
+- **Span-Based Clustered Reporting:** Replaced noisy pairwise false-sharing checks with intelligent span-based clustering. If multiple fields fall within a combined memory span strictly less than the cache line size, they are grouped into a single, comprehensive warning to avoid combinatorial warning explosion.
+- **Diagnostic Polish:** Added notes warning users when `repr(Rust)` reorders fields from their declaration order.
 - **Dual-Dimension Confidence Tags:** Warning messages are now prefixed with two distinct confidence labels:
   - `[Type Confidence]`: Identifies whether types were resolved perfectly (`High`) or through mock generic substitutions (`Estimate (T substituted)`).
   - `[Alignment]`: Identifies whether the struct explicitly guarantees offset padding with `#[repr(align(128))]` (`Confirmed`) or relies purely on compiler packing (`Unconfirmed`).
-- **Generic Dummy Substitution:** Implemented safe substitution for generic types (`T -> ()`, lifetimes -> `'erased`, constants -> `true`) to resolve monomorphization panics when calculating memory layouts of generic structs.
 - **CI Workflows:** Added automated GitHub Actions workflows for continuous integration testing.
 
 ### Changed

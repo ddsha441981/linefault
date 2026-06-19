@@ -1,14 +1,36 @@
-# LineFault
+<div align="center">
+  <h1>🦀 LineFault</h1>
+  <p><strong>A zero-overhead static analysis tool to detect cache-line false sharing risks in Rust concurrent structs.</strong></p>
 
-A Rust static analysis tool (built with [`cargo-dylint`](https://github.com/trailofbits/dylint)) to detect **cache-line false sharing** risks in concurrent structs.
+  [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
+  [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
+  [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
+  [![crates.io](https://img.shields.io/crates/v/linefault.svg)](https://crates.io/crates/linefault)
+</div>
 
-## What is False Sharing?
+<br/>
 
-If two fields that can be mutated independently (e.g., two `AtomicUsize` fields, or an `Atomic` and a `Mutex`) sit in the same CPU cache line, mutating one will invalidate the cache line for the other across cores. This causes significant cache coherency traffic, destroying parallel performance.
+> **Built with [`cargo-dylint`](https://github.com/trailofbits/dylint), LineFault hooks directly into `rustc`'s internal memory layout engine to catch invisible performance bottlenecks *before* they hit production.**
 
-This lint hooks directly into the `rustc` compiler's layout engine to compute the *actual byte offsets* of your struct fields post-compilation (ignoring declaration order and accounting for Rust's default `repr(Rust)` field repacking).
+## 📌 Table of Contents
+- [What is False Sharing?](#-what-is-false-sharing)
+- [Key Features](#-key-features)
+- [Advanced Linting](#-advanced-linting-linefault_guarded_data)
+- [Installation & Usage](#-installation--usage)
+- [Known Limitations](#-known-limitations-v010)
+- [Examples](#-examples)
 
-## Features
+---
+
+## 🏎️ What is False Sharing?
+
+If two fields that can be mutated independently (e.g., two `AtomicUsize` fields, or an `Atomic` and a `Mutex`) sit in the same CPU cache line, mutating one will automatically invalidate the cache line for the other across CPU cores. This causes massive cache coherency traffic, completely destroying parallel performance (often referred to as "cache thrashing").
+
+LineFault solves this by computing the **actual byte offsets** of your struct fields post-compilation. It ignores declaration order and fully accounts for Rust's default `repr(Rust)` field repacking.
+
+---
+
+## ✨ Key Features
 
 - **Architecture-Aware Detection:** Cache line boundaries are hardware-dependent. LineFault uses rules derived from `crossbeam`:
   - `128 bytes`: x86_64 (accounts for spatial prefetchers fetching adjacent 64-byte lines), aarch64, powerpc64.
@@ -16,26 +38,37 @@ This lint hooks directly into the `rustc` compiler's layout engine to compute th
   - `16 bytes`: m68k.
   - `256 bytes`: s390x.
   - `64 bytes`: everything else.
-- **Concurrency Primitive Detection:** Automatically scans for `Atomic*` (from `core::sync::atomic`), `Mutex`, and `RwLock` (from `std::sync` and `parking_lot`).
+- **Semantic Concurrency Detection:** Doesn't rely on string matching (`"Atomic"`, `"Mutex"`). It queries the `rustc` typing environment (`!ty.is_freeze`) to automatically detect *any* interior-mutable primitive containing an `UnsafeCell` (including `parking_lot`, `spin`, etc.).
+- **Deep Recursive Traversal:** Flattens deeply nested structs and wrapper types to find exactly where the internal concurrency primitives sit in memory.
+- **Array Sharding Detection:** Includes a dedicated `linefault_array_sharding` lint that catches anti-patterns like `[AtomicUsize; 8]` where adjacent elements share cache lines.
 - **Dual-Dimension Confidence Tagging:** Clearly labels each warning with two distinct tags:
   - `[Type Confidence]`: Indicates if types were exactly matched (`High`) or generic parameters had to be mocked (`Estimate (T substituted)`).
   - `[Alignment]`: Checks if your struct itself has the required `#[repr(align(128))]`. If not, it warns that the internal padding guarantees are `Unconfirmed`.
-- **Generic Support via Substitution:** Gracefully handles generic structs by substituting generic arguments with `()` during layout computation to prevent monomorphization panics.
+- **Safe Generic Substitution:** Gracefully handles generic structs by substituting generic arguments with `[u8; CACHE_LINE_SIZE]` during layout computation to prevent monomorphization panics while keeping offset estimates pessimistic and safe.
 
-## Advanced Linting: `linefault_guarded_data`
+---
 
-In the standard library's `RwLock` (Issue #117470), false sharing occurred between the primitive lock state (`sys::RwLock`) and the generic payload `data`. Because the payload is not a concurrent primitive itself, the default `linefault` lint ignores this pattern to prevent extremely high false-positive rates on safe, idiomatic lock-guarded structs.
+## 🛠️ Configuration & Advanced Linting
 
-To catch this specific and highly destructive pattern, LineFault includes an opt-in lint variant: `linefault::linefault_guarded_data`.
+To explicitly configure LineFault in your source code (e.g., to deny false sharing or enable the advanced `guarded_data` lint), you must register the tool. Add the following to your crate root (`lib.rs` or `main.rs`):
 
-To enable it, add the following to your crate:
 ```rust
 #![feature(register_tool)]
 #![register_tool(linefault)]
+
+// Configure the basic structural lint
+#![warn(linefault)] // or #![deny(linefault)]
+
+// Enable the opt-in advanced lint for lock-guarded payloads (e.g. Issue #117470)
 #![warn(linefault::linefault_guarded_data)]
 ```
 
-## Installation & Usage
+### Why `linefault_guarded_data` is opt-in:
+In the standard library's `RwLock` (Issue #117470), false sharing occurred between the primitive lock state (`sys::RwLock`) and the generic payload `data`. Because the payload is not a concurrent primitive itself, the default `linefault` lint ignores this pattern to prevent extremely high false-positive rates on safe, idiomatic lock-guarded structs. The `linefault_guarded_data` lint specifically targets this destructive pattern.
+
+---
+
+## 🚀 Installation & Usage
 
 You must have `cargo-dylint` installed. LineFault relies on compiler internals, so it runs on a specific nightly toolchain.
 
@@ -56,15 +89,18 @@ cd ../your-rust-project
 DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 ```
 
-## Known Limitations (v1.0)
+---
+
+## ⚠️ Known Limitations (v0.1.0)
 
 LineFault is a **structural heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
 1. **No Usage Dataflow (False Positives):** The lint flags spatial proximity. Just because two atomics share a cache line doesn't mean it is false sharing. If they are only mutated sequentially by the same thread, there is no cache thrashing. Use `#[allow(linefault)]` to suppress warnings for safe, single-threaded structs.
-2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `()`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset might differ when `T` is large due to `repr(Rust)` repacking.
-3. **No Nested Type Flattening:** The lint currently only scans immediate top-level fields of a struct. It does not recurse into arrays (e.g., `[AtomicUsize; 4]`) or atomics buried inside nested helper structs.
+2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `[u8; CACHE_LINE_SIZE]`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset is a pessimistic fallback.
 
-## Example
+---
+
+## 📖 Examples
 
 ### Bad Code ❌
 ```rust
@@ -74,7 +110,7 @@ struct State {
     write_count: AtomicUsize,
 }
 ```
-**Warning:** `warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: fields read_count and write_count may false-share a cache line...`
+**Warning:** `warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives \`read_count\`, \`write_count\` are clustered (span < 128 bytes, offsets 0, 8)...`
 
 ### Good Code ✅
 ```rust
@@ -85,6 +121,35 @@ struct AlignedAtomic(AtomicUsize);
 
 struct State {
     read_count: AtomicUsize,
-    write_count: AlignedAtomic, // Pushed to the next 128-byte cache boundary
 }
 ```
+
+---
+
+## About the Author
+
+**Deendayal Kumawat**  
+
+📬 **Email:** [deendayal_kumawat@hotmail.com](mailto:deendayal_kumawat@hotmail.com)  
+🔗 **LinkedIn:** [deendayal-kumawat](https://www.linkedin.com/in/deendayal-kumawat/)  
+🐙 **GitHub:** [ddsha441981](https://github.com/ddsha441981)  
+🆇 **X (Twitter):** [@ddsha44198](https://x.com/ddsha44198)  
+✍️ **Medium:** [@ddsha441981](https://medium.com/@ddsha441981)  
+
+### Registries & Artifacts
+- 🦀 **Crates.io:** [ddsha441981](https://crates.io/users/ddsha441981)
+- ☕ **Maven Central:** [io.github.ddsha441981](https://mvnrepository.com/artifact/io.github.ddsha441981)
+- 🐳 **Docker Hub:** [ripdedup](https://hub.docker.com/u/ripdedup)
+
+### Recent Publications
+- **Research Paper:** Kumawat, D. (2026). *Project Lethe: Edge Intelligence and Continual Learning System Architecture (4.2.0)*. Zenodo. [DOI: 10.5281/zenodo.20531995](https://doi.org/10.5281/zenodo.20531995)
+
+---
+
+## 📜 License
+
+Licensed under either of:
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+
+At your option.

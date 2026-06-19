@@ -2,6 +2,7 @@
 #![register_tool(linefault)]
 #![warn(linefault)]
 #![warn(linefault::linefault_guarded_data)]
+#![allow(dead_code)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 
@@ -40,10 +41,48 @@ struct BadStructAligned {
     b: AtomicUsize,
 }
 
-fn main() {}
-
-// Synthetic repro for rust-lang/rust#117470
+// The Ultimate Boss Test: Synthetic RwLock repro
 struct SyntheticRwLock<T> {
-    inner_state: AtomicUsize, // Represents the internal lock state
-    data: std::cell::UnsafeCell<T>, // Represents the user payload
+    inner: Mutex<()>, 
+    data: T,         
+}
+
+// NEW CASE: Sharded Counters (Array False Sharing)
+// Currently our tool might skip arrays, but adding it for future roadmap validation
+struct Sharded {
+    counters: [AtomicUsize; 8],
+}
+
+// NEW CASE: Deeply Nested Primitives
+struct DeepWrapper {
+    padding: [u8; 1000], // 1000 bytes padding
+    inner: AtomicUsize,  // primitive is at offset 1000
+}
+
+struct DeepFalseSharing {
+    a: AtomicUsize,      // primitive at offset 0
+    w: DeepWrapper,      // Wrapper at offset 8, primitive at offset 1008
+}
+
+struct AnotherDeepWrapper {
+    inner: AtomicUsize,
+    more_padding: [u8; 1000],
+}
+
+#[repr(C)]
+struct DeepFalseSharingReal {
+    a: AtomicUsize,
+    w: AnotherDeepWrapper, // primitive at offset 8
+}
+
+fn main() {
+    let _a = BadStruct { a: AtomicUsize::new(0), b: AtomicUsize::new(0) };
+    let _b = GoodStructAligned { a: AtomicUsize::new(0), b: AlignedAtomic(AtomicUsize::new(0)) };
+    let _c = OnlyOne { a: AtomicUsize::new(0), b: 0 };
+    let _d = BadMixed { m: Mutex::new(0), a: AtomicUsize::new(0) };
+    let _e = BadStructAligned { a: AtomicUsize::new(0), b: AtomicUsize::new(0) };
+    let _f = SyntheticRwLock { inner: Mutex::new(()), data: 100 };
+    let _g = Sharded { counters: [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)] };
+    let _h = DeepFalseSharing { a: AtomicUsize::new(0), w: DeepWrapper { padding: [0; 1000], inner: AtomicUsize::new(0) } };
+    let _i = DeepFalseSharingReal { a: AtomicUsize::new(0), w: AnotherDeepWrapper { inner: AtomicUsize::new(0), more_padding: [0; 1000] } };
 }
