@@ -161,7 +161,7 @@ fn adt_has_sync_rescue(tcx: rustc_middle::ty::TyCtxt<'_>, adt_def_id: rustc_hir:
 fn is_cell_or_refcell(tcx: rustc_middle::ty::TyCtxt<'_>, def_id: rustc_hir::def_id::DefId) -> bool {
     let name_symbol = tcx.item_name(def_id);
     let name = name_symbol.as_str();
-    name == "Cell" || name == "RefCell" || name == "RcCell" || name == "UnsafeCell" || name == "FastRand" || name == "HandleCell" || name == "LocalData" || name == "LocalState" || name == "Context"
+    name == "Cell" || name == "RefCell" || name == "Rc" || name == "RcCell"
 }
 
 fn field_is_definitely_not_sync<'tcx>(tcx: rustc_middle::ty::TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>) -> bool {
@@ -215,7 +215,10 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
             let ty = cx.tcx.type_of(def_id).instantiate(cx.tcx, dummy_args);
             
-            let definitely_not_sync = if let rustc_middle::ty::Adt(def, args) = ty.kind() {
+            // Outer check: If the struct has an explicit unsafe impl Sync, NEVER filter it.
+            let definitely_not_sync = if adt_has_sync_rescue(cx.tcx, def_id) {
+                false
+            } else if let rustc_middle::ty::Adt(def, args) = ty.kind() {
                 def.all_fields().any(|f| field_is_definitely_not_sync(cx.tcx, f.ty(cx.tcx, args)))
             } else {
                 false

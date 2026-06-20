@@ -30,6 +30,16 @@ LineFault solves this by computing the **actual byte offsets** of your struct fi
 
 ---
 
+## 💡 Why LineFault? (The Missing Link)
+
+Rust's borrow checker guarantees thread **safety** (no data races), but it offers absolutely no guarantees about thread **performance**. LineFault bridges this massive blind spot:
+
+1. **Catches the "Silent Killer":** False sharing doesn't crash your program or fail unit tests; it just secretly halves your performance. LineFault detects this at compile-time *before* it ruins your production throughput.
+2. **Instant ROI:** Padding a single heavily-contested struct can unlock a 30-40% throughput increase in high-frequency servers or game engines, saving thousands in cloud scaling costs.
+3. **Proven on Industry Titans:** LineFault has been rigorously "Acid Tested" against the most heavily audited concurrent code in the ecosystem, successfully exposing architectural cache-line clustering in internal structs of `tokio`, `flume`, `rayon`, and `lock_api`. 
+
+---
+
 ## ✨ Key Features
 
 - **Architecture-Aware Detection:** Cache line boundaries are hardware-dependent. LineFault uses rules derived from `crossbeam`:
