@@ -4,8 +4,6 @@
 
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
   [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
-  [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
-  [![crates.io](https://img.shields.io/crates/v/linefault.svg)](https://crates.io/crates/linefault)
 </div>
 
 <br/>
@@ -105,9 +103,10 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 LineFault is a **structural heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
-1. **No Usage Dataflow (False Positives):** The lint flags spatial proximity. Just because two atomics share a cache line doesn't mean it is false sharing. If they are only mutated sequentially by the same thread, there is no cache thrashing. Use `#[allow(linefault)]` to suppress warnings for safe, single-threaded structs.
+1. **No Usage Dataflow Analysis:** LineFault flags any interior-mutable field clustering except known single-threaded-only types (`Cell`/`RefCell`/`Rc`). It operates purely on memory layout and does *not* perform full Send/Sync dataflow analysis. `Atomic`/`Mutex`/`RwLock`-based types are always flagged if structurally clustered, regardless of your actual runtime usage pattern. Just because two atomics share a cache line doesn't mean it is false sharing if they are only mutated sequentially. Use `#[allow(linefault)]` to suppress warnings for safe structs.
 2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `[u8; CACHE_LINE_SIZE]`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset is a pessimistic fallback.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
+4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis currently truncates at a nesting depth of 5. Deeply nested structures beyond this limit may silently report incomplete offsets.
 
 ### 🧪 Feature Support Matrix
 

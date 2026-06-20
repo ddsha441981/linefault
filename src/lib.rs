@@ -159,9 +159,12 @@ fn adt_has_sync_rescue(tcx: rustc_middle::ty::TyCtxt<'_>, adt_def_id: rustc_hir:
 }
 
 fn is_cell_or_refcell(tcx: rustc_middle::ty::TyCtxt<'_>, def_id: rustc_hir::def_id::DefId) -> bool {
-    let name_symbol = tcx.item_name(def_id);
-    let name = name_symbol.as_str();
-    name == "Cell" || name == "RefCell" || name == "Rc" || name == "RcCell"
+    matches!(
+        tcx.def_path_str(def_id).as_str(),
+        "core::cell::Cell" | "std::cell::Cell"
+            | "core::cell::RefCell" | "std::cell::RefCell"
+            | "alloc::rc::Rc" | "std::rc::Rc"
+    )
 }
 
 fn field_is_definitely_not_sync<'tcx>(tcx: rustc_middle::ty::TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>) -> bool {
@@ -174,9 +177,34 @@ fn field_is_definitely_not_sync<'tcx>(tcx: rustc_middle::ty::TyCtxt<'tcx>, ty: r
                 def.all_fields().any(|f| field_is_definitely_not_sync(tcx, f.ty(tcx, args)))
             }
         }
+        rustc_middle::ty::Array(elem_ty, _) | rustc_middle::ty::Slice(elem_ty) => {
+            field_is_definitely_not_sync(tcx, *elem_ty)
+        }
+        rustc_middle::ty::Tuple(tys) => tys.iter().any(|t| field_is_definitely_not_sync(tcx, t)),
         _ => false,
     }
 }
+
+// fn is_cell_or_refcell(tcx: rustc_middle::ty::TyCtxt<'_>, def_id: rustc_hir::def_id::DefId) -> bool {
+//     let name_symbol = tcx.item_name(def_id);
+//     let name = name_symbol.as_str();
+//     name == "Cell" || name == "RefCell" || name == "Rc" || name == "RcCell"
+// }
+
+// fn field_is_definitely_not_sync<'tcx>(tcx: rustc_middle::ty::TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>) -> bool {
+//     match ty.kind() {
+//         rustc_middle::ty::Adt(def, _) if is_cell_or_refcell(tcx, def.did()) => true,
+//         rustc_middle::ty::Adt(def, args) => {
+//             if adt_has_sync_rescue(tcx, def.did()) {
+//                 false
+//             } else {
+//                 def.all_fields().any(|f| field_is_definitely_not_sync(tcx, f.ty(tcx, args)))
+//             }
+//         }
+//         _ => false,
+//     }
+// }
+
 
 
 impl<'tcx> LateLintPass<'tcx> for Linefault {
