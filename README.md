@@ -35,8 +35,8 @@ LineFault solves this by computing the **actual byte offsets** of your struct fi
 Rust's borrow checker guarantees thread **safety** (no data races), but it offers absolutely no guarantees about thread **performance**. LineFault bridges this massive blind spot:
 
 1. **Catches the "Silent Killer":** False sharing doesn't crash your program or fail unit tests; it just secretly halves your performance. LineFault detects this at compile-time *before* it ruins your production throughput.
-2. **Instant ROI:** Padding a single heavily-contested struct can unlock a 30-40% throughput increase in high-frequency servers or game engines, saving thousands in cloud scaling costs.
-3. **Proven on Industry Titans:** LineFault has been rigorously "Acid Tested" against the most heavily audited concurrent code in the ecosystem, successfully exposing architectural cache-line clustering in internal structs of `tokio`, `flume`, `rayon`, and `lock_api`. 
+2. **Potential Performance Gains:** Padding a single heavily-contested struct can unlock a 30-40% throughput increase in high-frequency servers or game engines, saving thousands in cloud scaling costs.
+3. **Proven on Industry Titans:** LineFault has been extensively evaluated against the most heavily audited concurrent code in the ecosystem, successfully exposing architectural cache-line clustering in internal structs of `tokio`, `flume`, `rayon`, and `lock_api`. 
 
 ---
 
@@ -108,6 +108,46 @@ LineFault is a **structural heuristic**, not a strict semantic guarantee. Please
 1. **No Usage Dataflow (False Positives):** The lint flags spatial proximity. Just because two atomics share a cache line doesn't mean it is false sharing. If they are only mutated sequentially by the same thread, there is no cache thrashing. Use `#[allow(linefault)]` to suppress warnings for safe, single-threaded structs.
 2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `[u8; CACHE_LINE_SIZE]`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset is a pessimistic fallback.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
+
+### 🧪 Feature Support Matrix
+
+| Feature          | Status |
+| ---------------- | ------ |
+| Structs          | ✅      |
+| Nested structs   | ✅      |
+| Generic wrappers | ✅      |
+| Tuples           | ✅      |
+| Type aliases     | ✅      |
+| Macros           | ✅      |
+| Arrays           | ✅      |
+| repr(C)          | ✅      |
+| repr(align)      | ✅      |
+| Const generics   | 🚧     |
+| Enums            | 🚧     |
+| Unions           | ❌     |
+
+**Status Notes & Future Work:**
+* 🚧 **Const Generics:** Currently skipped. `rustc` requires known constant values (e.g. `N`) to calculate memory layouts. Planned approaches include constant substitution during layout computation to bypass monomorphization panics and safely extract offsets.
+* 🚧 **Enums:** Currently skipped. Since enum variants are mutually exclusive in memory, intra-struct false sharing within an enum is extremely rare.
+* ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
+
+### 🤔 Why not Clippy?
+
+Clippy reasons about Rust syntax and idioms.  
+LineFault reasons about compiler-computed memory layouts.  
+They solve different problems.
+
+### 🛡️ Verified Against
+
+*Last validated: Rust nightly-2026-04-16*
+
+LineFault has been extensively tested against real-world synchronization primitives and complex layouts:
+* ✅ **Tokio** (WorkerMetrics, batching logic)
+* ✅ **Flume** (MPSC channels)
+* ✅ **Warp Terminal** (UI state clustering)
+* ✅ **Rayon**
+* ✅ **lock_api** / **parking_lot**
+* ✅ **Custom Torture Suite** (14+ deep structural layouts including PhantomData, Nested Generics, and Packed Structs)
 
 ---
 
