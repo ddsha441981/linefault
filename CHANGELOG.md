@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [0.1.0] - 2026-06-20
 
 ### Added
+- **Enum Variant Analysis:** Added full support for detecting false sharing within Enum variants. The engine now uses `for_variant` layout queries to compute proper byte offsets including discriminant tags, detecting concurrent primitives clustered within the same variant.
+- **Soundness Guard (`linefault_packed_atomic`):** Added a `Deny`-by-default lint to catch concurrency primitives (like `AtomicUsize`) placed inside `#[repr(packed)]` structs, preventing critical misaligned atomic operations.
 - **Definitive Sync Rescue Logic:** Replaced naive `!has_generics` filtering with `adt_has_sync_rescue`. The linter now securely queries the compiler's trait environment to verify explicit `unsafe impl Sync` for thread-local primitives hidden within `UnsafeCell` (e.g., Crossbeam inner blocks, Tokio wait queues).
 - **Semantic Primitive Detection:** Removed fragile string-matching (`"Atomic"`, `"Mutex"`). The linter now hooks directly into the compiler's typing environment (`!ty.is_freeze`) to automatically detect *any* struct containing an `UnsafeCell` (e.g., custom locks, `parking_lot`, `spin`).
 - **Deep Recursive AST Crawling:** Implemented a robust `get_primitives_recursive` crawler. It flattens deeply nested structs to calculate the true byte offsets of primitives hidden inside wrappers, completely bypassing padding boundaries.
