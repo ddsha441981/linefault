@@ -4,6 +4,8 @@
 
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
   [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
+  [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
+  [![crates.io](https://img.shields.io/crates/v/linefault.svg)](https://crates.io/crates/linefault)
 </div>
 
 <br/>
@@ -46,6 +48,7 @@ Rust's borrow checker guarantees thread **safety** (no data races), but it offer
   - `16 bytes`: m68k.
   - `256 bytes`: s390x.
   - `64 bytes`: everything else.
+  > **Note:** `crossbeam::utils::CachePadded` pads to 64 bytes, which is insufficient by LineFault's 128-byte x86_64 standard. Therefore, two adjacent `CachePadded` fields may still be flagged by this lint as a potential false-sharing cluster.
 - **Semantic Concurrency Detection:** Doesn't rely on string matching (`"Atomic"`, `"Mutex"`). It queries the `rustc` typing environment (`!ty.is_freeze`) to automatically detect *any* interior-mutable primitive containing an `UnsafeCell` (including `parking_lot`, `spin`, etc.).
 - **Deep Recursive Traversal:** Flattens deeply nested structs and wrapper types to find exactly where the internal concurrency primitives sit in memory.
 - **Array Sharding Detection:** Includes a dedicated `linefault_array_sharding` lint that catches anti-patterns like `[AtomicUsize; 8]` where adjacent elements share cache lines.
