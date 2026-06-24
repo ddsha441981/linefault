@@ -52,6 +52,7 @@ Rust's borrow checker guarantees thread **safety** (no data races), but it offer
 - **Semantic Concurrency Detection:** Doesn't rely on string matching (`"Atomic"`, `"Mutex"`). It queries the `rustc` typing environment (`!ty.is_freeze`) to automatically detect *any* interior-mutable primitive containing an `UnsafeCell` (including `parking_lot`, `spin`, etc.).
 - **Deep Recursive Traversal:** Flattens deeply nested structs and wrapper types to find exactly where the internal concurrency primitives sit in memory.
 - **Array Sharding Detection:** Includes a dedicated `linefault_array_sharding` lint that catches anti-patterns like `[AtomicUsize; 8]` where adjacent elements share cache lines.
+- **Soundness Guard (`linefault_packed_atomic`):** A strict `Deny`-by-default lint that catches concurrency primitives (like `AtomicUsize`) placed inside `#[repr(packed)]` structs, preventing critical misaligned atomic operations.
 - **Dual-Dimension Confidence Tagging:** Clearly labels each warning with two distinct tags:
   - `[Type Confidence]`: Indicates if types were exactly matched (`High`) or generic parameters had to be mocked (`Estimate (T substituted)`).
   - `[Alignment]`: Checks if your struct itself has the required `#[repr(align(128))]`. If not, it warns that the internal padding guarantees are `Unconfirmed`.
@@ -125,12 +126,12 @@ LineFault is a **structural heuristic**, not a strict semantic guarantee. Please
 | repr(C)          | ✅      |
 | repr(align)      | ✅      |
 | Const generics   | 🚧     |
-| Enums            | 🚧     |
+| Enums            | ✅      |
 | Unions           | ❌     |
 
 **Status Notes & Future Work:**
 * 🚧 **Const Generics:** Currently skipped. `rustc` requires known constant values (e.g. `N`) to calculate memory layouts. Planned approaches include constant substitution during layout computation to bypass monomorphization panics and safely extract offsets.
-* 🚧 **Enums:** Currently skipped. Since enum variants are mutually exclusive in memory, intra-struct false sharing within an enum is extremely rare.
+* ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout.
 * ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
 
 ### 🤔 Why not Clippy?
