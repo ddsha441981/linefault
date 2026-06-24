@@ -34,6 +34,5 @@ LL |             d2.b.fetch_add(1, Ordering::SeqCst);
    = note: estimated gain: ~100% reduction in barrier overhead on this operation
    = note: confidence: HIGH — no thread reads and reacts to this value
 
-
 warning: 3 warnings emitted
 
