@@ -1,11 +1,11 @@
 [package]
 name = "linefault"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Deendayal Kumawat"]
 description = "Rust crate using dylint, detects cache-line false sharing risk in concurrent structs"
 license = "MIT OR Apache-2.0"
 edition = "2024"
-publish = false
+
 
 [lib]
 crate-type = ["cdylib"]
@@ -13,6 +13,8 @@ crate-type = ["cdylib"]
 [dependencies]
 clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "f6d310692116e9a527ce6d0b3526c965d9c5d7b9" }
 dylint_linting = "6.0.1"
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "0.8"
 
 [dev-dependencies]
 dylint_testing = "6.0.1"

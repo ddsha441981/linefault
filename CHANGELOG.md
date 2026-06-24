@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-06-24
+### Added
+- **Memory Ordering Static Analysis Engine**: Introduced a new suite of lints to detect over-specified `Ordering::SeqCst` usages, saving CPU cycles on heavy memory barriers.
+  - `[LF100]`: Detects `SeqCst` on stores/loads/swaps where `Acquire`/`Release` is sufficient.
+  - `[LF101]`: Identifies pure monotonic counters (discarded results) and suggests `Ordering::Relaxed`.
+  - `[LF102]`: Detects explicit `std::sync::atomic::fence(Ordering::SeqCst)` that emit heavy global barriers unnecessarily.
+- **Architecture-Aware Warnings**: Dynamically detects the target compilation architecture (e.g., `aarch64` vs `x86_64`) and provides accurate hardware instructions and cycle counts (e.g., `dmb ish` vs `lock; mfence`).
+- **Custom Latency Configuration**: Users can now override default cycle latencies via a `~/.linefault/latency.toml` configuration file, ensuring hardware-accurate analysis for specific production environments.
+- **Confidence Level Reporting**: Memory ordering warnings now report deterministic `HIGH` or `MEDIUM` confidence levels based on structural scope context (e.g., pure counters vs cross-thread loads).
+- **Mutex Scope Heuristic**: Automatically detects if an atomic operation is executed within a lock-guarded scope (`Mutex` or `RwLock`). If found, dynamically upgrades confidence to `HIGH` and suggests `Ordering::Relaxed` since the lock provides implicit Acquire/Release barriers.
+- **External Synchronization Heuristic**: Detects if an atomic operation is bracketed by external synchronization like `std::thread::spawn/join` or channel `send/recv`. Upgrades confidence to `HIGH` and suggests `Release` or `Acquire` because the synchronization provides happens-before ordering.
+- **Estimated Gain Calculation**: Warning diagnostics now calculate and print the estimated percentage reduction in barrier overhead (e.g., `estimated gain: ~100% reduction`).
+- **Dylint UI Test Suite**: Fully integrated `.stderr` UI testing framework inside `tests/ui/` to guarantee future stability and automatically detect lint regressions.
+
+### Changed
+- Enhanced the linting engine to automatically skip atomic operations located inside user-provided `unsafe {}` blocks to reduce false positives.
+- **False Positive Elimination in Mutex Scopes**: Removed naive method name heuristics (`.lock()`, `.read()`, `.write()`) which caused false positives on file I/O and streams. The Mutex Scope Heuristic now strictly relies on compiler type-checking for `MutexGuard` and `RwLockGuard` structures.
+
 ## [0.1.0] - 2026-06-20
 
 ### Added

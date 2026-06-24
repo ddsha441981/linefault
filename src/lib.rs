@@ -10,6 +10,8 @@ extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_abi;
 
+pub mod memory_ordering;
+
 use rustc_lint::LateLintPass;
 use rustc_middle::ty;
 use rustc_middle::ty::layout::LayoutOf;
@@ -55,8 +57,9 @@ declare_lint_pass!(Linefault => [LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_AR
 
 #[unsafe(no_mangle)]
 pub fn register_lints(_sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
-    lint_store.register_lints(&[&LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC]);
+    lint_store.register_lints(&[&LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC, &memory_ordering::LINEFAULT_MEMORY_ORDERING]);
     lint_store.register_late_pass(|_| Box::new(Linefault));
+    lint_store.register_late_pass(|_| Box::new(memory_ordering::MemoryOrdering));
 }
 
 fn get_cache_line_size(arch: &str) -> u64 {
@@ -523,5 +526,5 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
 #[test]
 fn ui() {
-    dylint_testing::ui_test(env!("CARGO_PKG_NAME"), "ui");
+    dylint_testing::ui_test(env!("CARGO_PKG_NAME"), "tests/ui");
 }

@@ -1,0 +1,37 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/false_shared_and_ordering.rs:5:1
+   |
+ 5 | / struct FalseShared {
+ 6 | |     a: AtomicU64,  // thread 1 isko touch karega
+ 7 | |     b: AtomicU64,  // thread 2 isko touch karega
+ 8 | |     // dono same cache line pe hain — LineFault v1 yahi flag karta hai
+ 9 | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/false_shared_and_ordering.rs:22:13
+   |
+22 |             d1.a.fetch_add(1, Ordering::SeqCst);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HIGH — no thread reads and reacts to this value
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/false_shared_and_ordering.rs:28:13
+   |
+28 |             d2.b.fetch_add(1, Ordering::SeqCst);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HIGH — no thread reads and reacts to this value
+
+warning: 3 warnings emitted
