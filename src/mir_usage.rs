@@ -30,30 +30,52 @@ use std::collections::{HashMap, HashSet};
 /// Tracks how a struct field is accessed across all impl methods in the same crate.
 #[derive(Debug, Default, Clone)]
 pub struct FieldUsageStats {
-    /// Number of direct reads (non-atomic) of this field
     pub direct_reads: u32,
-    /// Number of direct writes (non-atomic) of this field
     pub direct_writes: u32,
-    /// Number of atomic operations on this field (detected via method calls)
     pub atomic_ops: u32,
-    /// Number of accesses inside loop bodies (depth 1)
     pub loop_body_hits: u32,
-    /// Number of accesses inside nested loops (depth >= 2)
     pub nested_loop_hits: u32,
-    /// Number of impl methods that access this field
+    /// Accesses inside #[inline(always)] methods (plan: hot path signal)
+    pub in_inline_always: u32,
     pub method_count: u32,
 }
 
 /// Result of MIR usage analysis for a single struct.
 #[derive(Debug, Default)]
 pub struct StructUsageReport {
-    /// Field index -> usage stats
     pub field_stats: HashMap<usize, FieldUsageStats>,
-    /// Names of impl methods that were successfully analyzed
     pub methods_analyzed: Vec<String>,
-    /// Any errors encountered during analysis
     pub errors: Vec<String>,
 }
+
+/// Confidence level for usage-aware false sharing warnings.
+/// Thresholds from corrected plan Section 4:
+///   raw < 25  : LOW
+///   25-50     : MEDIUM
+///   50-75     : HIGH
+///   > 75      : VERY_HIGH
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConfidenceLevel {
+    Low,
+    Medium,
+    High,
+    VeryHigh,
+}
+
+impl std::fmt::Display for ConfidenceLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Low => write!(f, "LOW"),
+            Self::Medium => write!(f, "MEDIUM"),
+            Self::High => write!(f, "HIGH"),
+            Self::VeryHigh => write!(f, "VERY_HIGH"),
+        }
+    }
+}
+
+/// Loop weight base from corrected plan (Section 4):
+/// depth 1 = 10, depth 2 = 100, depth 3 = 1000, capped at depth 4 = 10000
+const LOOP_BASE_WEIGHT: u32 = 10;
 
 // ============================================================================
 // Lint Declaration (spike-only, will be merged into main lint for v0.3.0)
@@ -393,9 +415,6 @@ fn visit_rvalue_places_typed<'tcx>(
 // ============================================================================
 
 /// Analyze all inherent impl methods of a struct for field usage patterns.
-///
-/// This is the critical spike function. If this works without query cycles,
-/// the entire v0.3.0 MIR-based architecture is validated.
 pub fn analyze_struct_usage<'tcx>(
     cx: &LateContext<'tcx>,
     struct_def_id: DefId,
@@ -403,30 +422,19 @@ pub fn analyze_struct_usage<'tcx>(
     let tcx = cx.tcx;
     let mut report = StructUsageReport::default();
 
-    // ========================================================================
-    // SPIKE TEST 1: Can we call inherent_impls() from a lint pass?
-    // ========================================================================
-    let Some(local_def_id) = struct_def_id.as_local() else {
-        report.errors.push("Struct is not local to this crate".into());
+    let Some(_local_def_id) = struct_def_id.as_local() else {
         return report;
     };
 
     let inherent_impls = tcx.inherent_impls(struct_def_id);
-
     if inherent_impls.is_empty() {
-        report.errors.push("No inherent impls found for this struct".into());
         return report;
     }
 
-    // ========================================================================
-    // SPIKE TEST 2: Can we call optimized_mir() from a lint pass?
-    // ========================================================================
     for impl_def_id in inherent_impls.iter() {
-        // Get all items (methods) in this impl block
         let impl_items = tcx.associated_items(*impl_def_id);
 
         for item in impl_items.in_definition_order() {
-            // Only analyze methods (not types or constants)
             if !matches!(item.kind, ty::AssocKind::Fn { .. }) {
                 continue;
             }
@@ -434,38 +442,38 @@ pub fn analyze_struct_usage<'tcx>(
             let method_def_id = item.def_id;
             let method_name = tcx.def_path_str(method_def_id);
 
-            // ================================================================
-            // CRITICAL CALL: tcx.optimized_mir()
-            // If this causes a query cycle, the entire approach is invalid.
-            // ================================================================
             let body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 tcx.optimized_mir(method_def_id)
             })) {
                 Ok(body) => body,
                 Err(_) => {
-                    report.errors.push(format!(
-                        "QUERY CYCLE or PANIC in optimized_mir for {}",
-                        method_name
-                    ));
+                    report.errors.push(format!("MIR error: {}", method_name));
                     continue;
                 }
             };
 
-            report.methods_analyzed.push(method_name.clone());
+            report.methods_analyzed.push(method_name);
 
-            // ================================================================
-            // SPIKE TEST 3: Loop detection via dominators
-            // ================================================================
+            // Detect #[inline(always)] — plan Section 4: hot_path_hits replacement
+            let is_inline_always = if let Some(local_id) = method_def_id.as_local() {
+                let hir_id = tcx.local_def_id_to_hir_id(local_id);
+                let attrs = tcx.hir_attrs(hir_id);
+                attrs.iter().any(|attr| {
+                    if attr.has_name(rustc_span::sym::inline) {
+                        attr.meta_item_list().is_some_and(|items| {
+                            items.iter().any(|item| item.has_name(rustc_span::sym::always))
+                        })
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                false
+            };
+
             let loop_blocks = detect_loop_blocks(body);
-
-            // ================================================================
-            // SPIKE TEST 4: Field access detection via Place projections
-            // ================================================================
             let method_stats = analyze_mir_body_for_struct(
-                tcx,
-                body,
-                struct_def_id,
-                &loop_blocks,
+                tcx, body, struct_def_id, &loop_blocks,
             );
 
             // Merge per-method stats into report
@@ -477,11 +485,71 @@ pub fn analyze_struct_usage<'tcx>(
                 entry.loop_body_hits += stats.loop_body_hits;
                 entry.nested_loop_hits += stats.nested_loop_hits;
                 entry.method_count += 1;
+                // #[inline(always)] = developer's hot path signal
+                if is_inline_always {
+                    entry.in_inline_always += stats.direct_reads
+                        + stats.direct_writes + stats.atomic_ops;
+                }
             }
         }
     }
 
     report
+}
+
+// ============================================================================
+// Confidence Scoring (corrected plan Section 4)
+// ============================================================================
+
+/// Compute per-field usage score from FieldUsageStats.
+/// Formula from corrected plan:
+///   field_score = (reads + writes) * 1 + atomic_ops * 2
+///               + loop_body_hits * LOOP_BASE_WEIGHT + in_inline_always * 2
+pub fn compute_field_score(stats: &FieldUsageStats) -> u64 {
+    let base = (stats.direct_reads + stats.direct_writes) as u64
+        + stats.atomic_ops as u64 * 2
+        + stats.in_inline_always as u64 * 2;
+    // Apply loop weight: depth 1 = *10, depth 2 = *100
+    let loop_factor = if stats.nested_loop_hits > 0 {
+        (LOOP_BASE_WEIGHT as u64).pow(2).min(10000)
+    } else if stats.loop_body_hits > 0 {
+        LOOP_BASE_WEIGHT as u64
+    } else {
+        1
+    };
+    base * loop_factor
+}
+
+/// Compute combined confidence level from structural + usage scores.
+/// Formula from corrected plan:
+///   raw = structural_score + log10(max(usage_score, 1) + 1) * 25
+///   (Note: +1 inside log10 to fix edge case where usage_score=1 equals 0)
+/// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
+pub fn compute_confidence(structural_score: u32, usage_score: u64) -> (ConfidenceLevel, f64) {
+    // log10(max(usage_score,1) + 1) * 25 — review fix for usage_score=1 edge case
+    let usage_component = (((usage_score.max(1) + 1) as f64).log10()) * 25.0;
+    let raw = structural_score as f64 + usage_component;
+
+    let level = if raw > 75.0 {
+        ConfidenceLevel::VeryHigh
+    } else if raw > 50.0 {
+        ConfidenceLevel::High
+    } else if raw > 25.0 {
+        ConfidenceLevel::Medium
+    } else {
+        ConfidenceLevel::Low
+    };
+
+    (level, raw)
+}
+
+/// Compute total usage score for a set of co-located fields.
+/// Plan: usage_score = sum of field_score for all co-located fields
+pub fn compute_usage_score(report: &StructUsageReport, field_indices: &[usize]) -> u64 {
+    field_indices.iter()
+        .filter_map(|idx| report.field_stats.get(idx))
+        .map(compute_field_score)
+        .sum()
 }
 
 // ============================================================================
