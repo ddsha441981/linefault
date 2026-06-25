@@ -129,73 +129,15 @@ pub fn detect_sharing_evidence<'tcx>(
         // All fields are Freeze — no concurrent primitives, likely not shared
         return SharingEvidence::None;
     }
-    // Has non-Freeze fields → at least Possible (Send+Sync for atomics)
-
-    // Type implements Send + Sync — at least Possible
-    // Check 2: Scan local items for Arc<T> usage patterns
-    // Look for Arc::new() or Arc::clone() calls in any function body
-    // that reference our type
-    let struct_name = tcx.def_path_str(struct_def_id);
-    let mut found_arc = false;
-    let mut found_spawn = false;
-
-    // Scan all body owners in the crate for Arc + spawn patterns
-    for local_def_id in tcx.hir_body_owners() {
-        let body_def_id = local_def_id.to_def_id();
-        // Skip non-function items
-        if !matches!(tcx.def_kind(body_def_id), rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn) {
-            continue;
-        }
-
-        let body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tcx.optimized_mir(body_def_id)
-        })) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-
-        for bb_data in body.basic_blocks.iter() {
-            let term = bb_data.terminator();
-            if let TerminatorKind::Call { func, .. } = &term.kind {
-                if let mir::Operand::Constant(constant) = func {
-                    if let ty::FnDef(def_id, substs) = constant.const_.ty().kind() {
-                        let path = tcx.def_path_str(*def_id);
-
-                        // Check for Arc::new / Arc::clone with our struct type
-                        if (path.contains("Arc::") && path.contains("new"))
-                            || (path.contains("Arc::") && path.contains("clone"))
-                        {
-                            // Check if any subst refers to our struct
-                            for arg in substs.iter() {
-                                if let Some(sub_ty) = arg.as_type() {
-                                    let sub_str = format!("{:?}", sub_ty);
-                                    if sub_str.contains(&struct_name) {
-                                        found_arc = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Check for thread::spawn / channel send
-                        if path.contains("spawn")
-                            || path.contains("send")
-                            || path.contains("channel")
-                        {
-                            found_spawn = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if found_arc && found_spawn {
-        SharingEvidence::Confirmed
-    } else if found_arc {
-        SharingEvidence::Possible
-    } else {
-        SharingEvidence::Possible // Send + Sync = at least Possible
-    }
+    // Has non-Freeze fields (atomics/UnsafeCell) → at minimum Possible.
+    // These types are designed for concurrent access.
+    //
+    // Note: Full Confirmed detection (Arc<T> + spawn scan) deferred.
+    // The crate-wide hir_body_owners() scan causes incremental compilation ICE
+    // (lints_that_dont_need_to_run query conflict). Safe approach for v0.3.0:
+    // return Possible for all non-Freeze types. Confirmed detection requires
+    // a separate pre-pass or callback-based architecture (v0.4.0).
+    SharingEvidence::Possible
 }
 
 // ============================================================================

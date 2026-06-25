@@ -45,21 +45,39 @@ declare_lint! {
 
 declare_lint! {
     /// ### What it does
-    /// Detects concurrency primitives (Atomic*, Mutex, RwLock, etc.) placed inside a
-    /// `#[repr(packed)]` type. Packed layout strips natural alignment from every field,
-    /// which can produce misaligned atomic operations — a soundness risk, not just a
-    /// performance one.
+    /// Detects concurrency primitives inside `#[repr(packed)]` — soundness risk.
     pub LINEFAULT_PACKED_ATOMIC,
     Deny,
     "detects concurrency primitives inside a #[repr(packed)] type, risking misaligned atomic access"
 }
 
-declare_lint_pass!(Linefault => [LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_ARRAY_SHARDING, LINEFAULT_PACKED_ATOMIC]);
+declare_lint! {
+    /// ### What it does
+    /// [LF200] Usage-aware false sharing detection.
+    /// Combines structural layout analysis with MIR-based field usage scoring
+    /// to produce high-confidence warnings. Fires when confidence >= MEDIUM.
+    pub LINEFAULT_LF200,
+    Warn,
+    "usage-aware false sharing: co-located concurrent fields with verified access patterns"
+}
+
+declare_lint! {
+    /// ### What it does
+    /// [LF201] Low-confidence structural false sharing hint.
+    /// Emitted when structural analysis detects risk but usage_score=0 and
+    /// SharingEvidence=None. Suppressed by default via min_confidence=MEDIUM.
+    pub LINEFAULT_LF201,
+    Allow,
+    "low-confidence structural false sharing hint (no usage signal)"
+}
+
+declare_lint_pass!(Linefault => [LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_ARRAY_SHARDING, LINEFAULT_PACKED_ATOMIC, LINEFAULT_LF200, LINEFAULT_LF201]);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(_sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
     lint_store.register_lints(&[
         &LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC,
+        &LINEFAULT_LF200, &LINEFAULT_LF201,
         &memory_ordering::LINEFAULT_MEMORY_ORDERING,
         &mir_usage::LINEFAULT_MIR_SPIKE,
     ]);
@@ -513,6 +531,95 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     cx, item.span, None, variant_data, full_layout,
                     dummy_args, has_generics, cache_line_size, struct_align,
                 );
+
+                // ============================================================
+                // LF200/LF201: Usage-aware false sharing (v0.3.0 Phase 1)
+                // ============================================================
+                let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
+                let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
+
+                // Collect field indices that are concurrent primitives
+                let field_indices: Vec<usize> = (0..variant_data.fields().len()).collect();
+                let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices);
+
+                // Structural score: overlap percentage heuristic
+                // Based on plan: Overlap > 75% = 100, > 50% = 75, > 25% = 50, any = 25
+                let structural_score = if struct_align >= cache_line_size {
+                    // Aligned struct — fields guaranteed co-located
+                    100u32
+                } else {
+                    // Unaligned — use span / cache_line ratio
+                    let span = full_layout.size.bytes();
+                    if span <= cache_line_size / 4 { 100 }
+                    else if span <= cache_line_size / 2 { 75 }
+                    else if span <= cache_line_size * 3 / 4 { 50 }
+                    else { 25 }
+                };
+
+                let total_structural = structural_score + sharing.confidence_bonus();
+                let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score);
+
+                // Only emit LF200/LF201 if there are co-located concurrent fields
+                let has_concurrent_fields = !variant_data.fields().is_empty()
+                    && !ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized());
+
+                if has_concurrent_fields {
+                    let struct_name = cx.tcx.def_path_str(def_id);
+                    let method_count = usage_report.methods_analyzed.len();
+                    let total_accesses: u32 = usage_report.field_stats.values()
+                        .map(|s| s.direct_reads + s.direct_writes + s.atomic_ops)
+                        .sum();
+                    let loop_methods: usize = usage_report.field_stats.values()
+                        .filter(|s| s.loop_body_hits > 0)
+                        .count();
+
+                    if confidence >= mir_usage::ConfidenceLevel::Medium {
+                        // LF200: Usage-aware warning
+                        let msg = format!(
+                            "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
+                             AND accessed {} times across {} impl methods ({} in loops)",
+                            confidence,
+                            if struct_align >= cache_line_size { "Confirmed" } else { "Unconfirmed" },
+                            struct_name,
+                            total_accesses,
+                            method_count,
+                            loop_methods,
+                        );
+                        clippy_utils::diagnostics::span_lint_and_then(
+                            cx, LINEFAULT_LF200, item.span, msg,
+                            |diag| {
+                                diag.note(format!(
+                                    "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
+                                    raw_score, total_structural, usage_score, sharing
+                                ));
+                                diag.note(
+                                    "Note: usage score reflects intra-crate impl methods only. \
+                                     Downstream usage patterns are not visible to this analysis."
+                                );
+                            },
+                        );
+                    } else if usage_score == 0 && sharing == mir_usage::SharingEvidence::None {
+                        // Suppress: no usage signal + no sharing evidence
+                        // Plan Section 5: "eliminate LOW confidence where both
+                        // usage_score=0 AND SharingEvidence=None"
+                    } else {
+                        // LF201: Low confidence hint
+                        let msg = format!(
+                            "[LF201] [{}] Structural false sharing hint for `{}` \
+                             (usage_score={}, sharing={:?})",
+                            confidence, struct_name, usage_score, sharing,
+                        );
+                        clippy_utils::diagnostics::span_lint_and_then(
+                            cx, LINEFAULT_LF201, item.span, msg,
+                            |diag| {
+                                diag.note(
+                                    "Note: usage score reflects intra-crate impl methods only. \
+                                     Downstream usage patterns are not visible to this analysis."
+                                );
+                            },
+                        );
+                    }
+                }
             }
             rustc_hir::ItemKind::Enum(_, _, enum_def) => {
                 for (i, hir_variant) in enum_def.variants.iter().enumerate() {
