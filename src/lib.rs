@@ -17,7 +17,7 @@ pub mod mir_usage;
 use rustc_lint::LateLintPass;
 use rustc_middle::ty;
 use rustc_middle::ty::layout::LayoutOf;
-use rustc_session::{declare_lint, declare_lint_pass};
+use rustc_session::{declare_lint, declare_lint_pass, impl_lint_pass};
 use rustc_span::Span;
 
 declare_lint! {
@@ -72,17 +72,57 @@ declare_lint! {
     "low-confidence structural false sharing hint (no usage signal)"
 }
 
-declare_lint_pass!(Linefault => [LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_ARRAY_SHARDING, LINEFAULT_PACKED_ATOMIC, LINEFAULT_LF200, LINEFAULT_LF201]);
+declare_lint! {
+    /// ### What it does
+    /// [LF202] Confirmed cross-thread false sharing via Arc::clone + thread::spawn.
+    pub LINEFAULT_LF202,
+    Warn,
+    "confirmed cross-thread false sharing via Arc::clone + thread::spawn"
+}
+
+declare_lint! {
+    /// ### What it does
+    /// [LF203] Confirmed cross-thread false sharing via scoped-thread reference capture.
+    pub LINEFAULT_LF203,
+    Warn,
+    "confirmed cross-thread false sharing via scoped-thread reference capture"
+}
+
+pub struct StructRiskInfo {
+    pub item_span: Span,
+    pub struct_name: String,
+    pub struct_align: u64,
+    pub cache_line_size: u64,
+    pub total_accesses: u32,
+    pub method_count: usize,
+    pub loop_methods: usize,
+    pub total_structural: u32,
+    pub usage_score: u64,
+    pub sharing: mir_usage::SharingEvidence,
+    pub confidence: mir_usage::ConfidenceLevel,
+    pub raw_score: f64,
+}
+
+#[derive(Default)]
+pub struct Linefault {
+    pub confirmed_types: std::collections::HashMap<rustc_span::def_id::DefId, mir_usage::ConfirmedEvidence>,
+    pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, StructRiskInfo>,
+}
+
+impl_lint_pass!(Linefault => [
+    LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_ARRAY_SHARDING, LINEFAULT_PACKED_ATOMIC,
+    LINEFAULT_LF200, LINEFAULT_LF201, LINEFAULT_LF202, LINEFAULT_LF203
+]);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(_sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
     lint_store.register_lints(&[
         &LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC,
-        &LINEFAULT_LF200, &LINEFAULT_LF201,
+        &LINEFAULT_LF200, &LINEFAULT_LF201, &LINEFAULT_LF202, &LINEFAULT_LF203,
         &memory_ordering::LINEFAULT_MEMORY_ORDERING,
         &mir_usage::LINEFAULT_MIR_SPIKE,
     ]);
-    lint_store.register_late_pass(|_| Box::new(Linefault));
+    lint_store.register_late_pass(|_| Box::new(Linefault::default()));
     lint_store.register_late_pass(|_| Box::new(memory_ordering::MemoryOrdering));
     lint_store.register_late_pass(|_| Box::new(mir_usage::MirUsageSpike));
 }
@@ -473,6 +513,109 @@ fn analyze_variant<'tcx>(
 }
 
 impl<'tcx> LateLintPass<'tcx> for Linefault {
+    fn check_body(&mut self, cx: &rustc_lint::LateContext<'tcx>, body: &rustc_hir::Body<'tcx>) {
+        let tcx = cx.tcx;
+        let def_id = body.id().hir_id.owner.def_id;
+        
+        if !tcx.is_mir_available(def_id.to_def_id()) {
+            return;
+        }
+
+        // Only analyze functions and closures to avoid optimized_mir ICEs on constants/statics
+        let def_kind = tcx.def_kind(def_id);
+        if !matches!(def_kind, rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn | rustc_hir::def::DefKind::Closure) {
+            return;
+        }
+
+        let mir_body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tcx.optimized_mir(def_id.to_def_id())
+        })) {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+
+        for (_bb, bb_data) in mir_body.basic_blocks.iter_enumerated() {
+            let terminator = bb_data.terminator();
+            if let rustc_middle::mir::TerminatorKind::Call { func, args, fn_span, .. } = &terminator.kind {
+                if let ty::FnDef(fn_def_id, generic_args) = func.ty(mir_body, tcx).kind() {
+                    
+                    // 1. Arc::clone detection
+                    if mir_usage::is_arc_clone(tcx, *fn_def_id) {
+                        if let Some(t) = generic_args.get(0).and_then(|a| a.as_type()) {
+                            let inner_ty = t;
+                            if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                let struct_def_id = adt_def.did();
+                                self.confirmed_types.entry(struct_def_id).or_default().clone_site = Some(*fn_span);
+                            }
+                        }
+                    }
+
+                    // 2. thread::spawn (Tokio/Rayon static spawn)
+                    if mir_usage::is_thread_spawn(tcx, *fn_def_id) {
+                        if let Some(closure_arg) = args.first() {
+                            let closure_ty = closure_arg.node.ty(mir_body, tcx);
+                            
+                            if let ty::Closure(_, closure_args) = closure_ty.kind() {
+                                let upvars = closure_args.as_closure().upvar_tys();
+                                for upvar_ty in upvars {
+                                    if let ty::Adt(adt_def, args) = upvar_ty.kind() {
+                                        if tcx.def_path_str(adt_def.did()).ends_with("::Arc") {
+                                            if let Some(inner_t) = args.get(0).and_then(|a| a.as_type()) {
+                                                if let ty::Adt(inner_adt, _) = inner_t.kind() {
+                                                    self.confirmed_types.entry(inner_adt.did()).or_default().spawn_site = Some(*fn_span);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if let ty::Coroutine(_, coroutine_args) = closure_ty.kind() {
+                                let upvars = coroutine_args.as_coroutine().upvar_tys();
+                                for upvar_ty in upvars {
+                                    if let ty::Adt(adt_def, args) = upvar_ty.kind() {
+                                        if tcx.def_path_str(adt_def.did()).ends_with("::Arc") {
+                                            if let Some(inner_t) = args.get(0).and_then(|a| a.as_type()) {
+                                                if let ty::Adt(inner_adt, _) = inner_t.kind() {
+                                                    self.confirmed_types.entry(inner_adt.did()).or_default().spawn_site = Some(*fn_span);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Scoped thread spawn
+                    if mir_usage::is_scoped_spawn(tcx, *fn_def_id) {
+                        if let Some(closure_arg) = args.get(1).or_else(|| args.first()) {
+                            let closure_ty = closure_arg.node.ty(mir_body, tcx);
+                            if let ty::Closure(_, closure_args) = closure_ty.kind() {
+                                let upvars = closure_args.as_closure().upvar_tys();
+                                for upvar_ty in upvars {
+                                    let mut inner_ty = upvar_ty;
+                                    if let ty::Ref(_, peeled, _) = inner_ty.kind() {
+                                        inner_ty = *peeled;
+                                    }
+                                    if let ty::Adt(adt_def, args) = inner_ty.kind() {
+                                        let path = tcx.def_path_str(adt_def.did());
+                                        if path.contains("Mutex") || path.contains("RwLock") {
+                                            if let Some(t) = args.get(0).and_then(|a| a.as_type()) {
+                                                inner_ty = t;
+                                            }
+                                        }
+                                    }
+                                    if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                        self.confirmed_types.entry(adt_def.did()).or_default().scoped_ref_site = Some(*fn_span);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn check_item(&mut self, cx: &rustc_lint::LateContext<'tcx>, item: &'tcx rustc_hir::Item<'tcx>) {
         let hir_generics = match &item.kind {
             rustc_hir::ItemKind::Struct(_, g, _) => g,
@@ -536,8 +679,6 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 // ============================================================
                 // LF200/LF201: Usage-aware false sharing (v0.3.0 Phase 1)
                 // ============================================================
-                let lf_config = config::LinefaultConfig::load();
-                let min_confidence_level = lf_config.min_confidence_level();
 
                 let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
                 let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
@@ -577,52 +718,20 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         .filter(|s| s.loop_body_hits > 0)
                         .count();
 
-                    if confidence >= min_confidence_level {
-                        // LF200: Usage-aware warning
-                        let msg = format!(
-                            "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
-                             AND accessed {} times across {} impl methods ({} in loops)",
-                            confidence,
-                            if struct_align >= cache_line_size { "Confirmed" } else { "Unconfirmed" },
-                            struct_name,
-                            total_accesses,
-                            method_count,
-                            loop_methods,
-                        );
-                        clippy_utils::diagnostics::span_lint_and_then(
-                            cx, LINEFAULT_LF200, item.span, msg,
-                            |diag| {
-                                diag.note(format!(
-                                    "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
-                                    raw_score, total_structural, usage_score, sharing
-                                ));
-                                diag.note(
-                                    "Note: usage score reflects intra-crate impl methods only. \
-                                     Downstream usage patterns are not visible to this analysis."
-                                );
-                            },
-                        );
-                    } else if usage_score == 0 && sharing == mir_usage::SharingEvidence::None {
-                        // Suppress: no usage signal + no sharing evidence
-                        // Plan Section 5: "eliminate LOW confidence where both
-                        // usage_score=0 AND SharingEvidence=None"
-                    } else {
-                        // LF201: Low confidence hint
-                        let msg = format!(
-                            "[LF201] [{}] Structural false sharing hint for `{}` \
-                             (usage_score={}, sharing={:?})",
-                            confidence, struct_name, usage_score, sharing,
-                        );
-                        clippy_utils::diagnostics::span_lint_and_then(
-                            cx, LINEFAULT_LF201, item.span, msg,
-                            |diag| {
-                                diag.note(
-                                    "Note: usage score reflects intra-crate impl methods only. \
-                                     Downstream usage patterns are not visible to this analysis."
-                                );
-                            },
-                        );
-                    }
+                    self.risky_structs.insert(def_id, StructRiskInfo {
+                        item_span: item.span,
+                        struct_name,
+                        struct_align,
+                        cache_line_size,
+                        total_accesses,
+                        method_count,
+                        loop_methods,
+                        total_structural,
+                        usage_score,
+                        sharing,
+                        confidence,
+                        raw_score,
+                    });
                 }
             }
             rustc_hir::ItemKind::Enum(_, _, enum_def) => {
@@ -637,6 +746,61 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn check_crate_post(&mut self, cx: &rustc_lint::LateContext<'tcx>) {
+        let lf_config = config::LinefaultConfig::load();
+        let min_confidence_level = lf_config.min_confidence_level();
+
+        for (&def_id, info) in &self.risky_structs {
+            let evidence = self.confirmed_types.get(&def_id).cloned().unwrap_or_default();
+            
+            if evidence.clone_site.is_some() && evidence.spawn_site.is_some() {
+                let msg = format!("[LF202] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
+                clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
+                    diag.span_note(evidence.clone_site.unwrap(), "cloned into an `Arc` here");
+                    diag.span_note(evidence.spawn_site.unwrap(), "and moved into a spawned thread here");
+                    diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
+                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (Arc + spawn)]");
+                });
+            } else if let Some(scoped_span) = evidence.scoped_ref_site {
+                let msg = format!("[LF203] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
+                clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF203, info.item_span, msg, |diag| {
+                    diag.span_note(scoped_span, "captured by reference in a scoped thread here");
+                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (scoped reference capture)]");
+                });
+            } else {
+                if info.confidence >= min_confidence_level {
+                    let msg = format!(
+                        "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
+                         AND accessed {} times across {} impl methods ({} in loops)",
+                        info.confidence,
+                        if info.struct_align >= info.cache_line_size { "Confirmed" } else { "Unconfirmed" },
+                        info.struct_name,
+                        info.total_accesses,
+                        info.method_count,
+                        info.loop_methods,
+                    );
+                    clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF200, info.item_span, msg, |diag| {
+                        diag.note(format!(
+                            "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
+                            info.raw_score, info.total_structural, info.usage_score, info.sharing
+                        ));
+                        diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                    });
+                } else if info.usage_score == 0 && info.sharing == mir_usage::SharingEvidence::None {
+                    // Suppress
+                } else {
+                    let msg = format!(
+                        "[LF201] [{}] Structural false sharing hint for `{}` (usage_score={}, sharing={:?})",
+                        info.confidence, info.struct_name, info.usage_score, info.sharing,
+                    );
+                    clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF201, info.item_span, msg, |diag| {
+                        diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                    });
+                }
+            }
         }
     }
 }

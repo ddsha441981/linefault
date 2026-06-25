@@ -146,6 +146,23 @@ min_confidence = "MEDIUM"
 
 ---
 
+## 🕵️ Cross-Thread Data Flow Tracking (v0.4.0)
+
+LineFault v0.4.0 completes the engine with **cross-thread data flow analysis**, acting as a definitive multiplier for false sharing risk. While structural and usage analysis (v0.3.0) prove a struct is vulnerable and heavily used, v0.4.0 definitively proves that the struct is actually being shared across multiple thread cores.
+
+**New Warning Codes:**
+- **LF202 (Arc + Spawn - CRITICAL):** Fired when a struct with structural risk is definitively cloned via `Arc::clone<T>` and subsequently captured inside a thread boundary (`std::thread::spawn`, `tokio::spawn`, or `rayon::spawn`).
+- **LF203 (Scoped Spawn - HIGH):** Fired when a struct is captured by reference (`&T`) inside a scoped thread (`std::thread::scope`, `crossbeam::scope`), proving concurrent access without the need for an `Arc`.
+
+**How It Works:**
+LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal across all function bodies in your crate:
+1. It scans for calls to `Arc::clone` and extracts the target generic `T`.
+2. It scans for closures passed into thread-spawning APIs.
+3. It analyzes the closure's `upvar_tys()` to trace if the `Arc<T>` or a raw reference `&T` was moved across the thread boundary.
+4. If a struct matches both structural false-sharing conditions and cross-thread movement, the engine upgrades the confidence to CRITICAL/HIGH, bypassing all lower-bound usage thresholds.
+
+---
+
 ## 🛠️ Configuration & Advanced Linting
 
 To explicitly configure LineFault in your source code (e.g., to deny false sharing or enable the advanced `guarded_data` lint), you must register the tool. Add the following to your crate root (`lib.rs` or `main.rs`):

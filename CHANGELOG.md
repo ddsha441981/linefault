@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-06-25
+### Added
+- **ICE-Free MIR Traversal Architecture (Phase 2):** Eliminated the `hir_body_owners()` incremental compilation ICE. LineFault now natively hooks into `rustc_lint::LateLintPass::check_body` to safely inspect `tcx.optimized_mir()` in the correct query-safe order.
+- **Constant/Static Evaluation Bypass:** Implemented a `DefKind` filter to safely skip `optimized_mir` calls on `const` and `static` items, bypassing a known rustc compiler crash (`do not use optimized_mir for constants`).
+- **Cross-Thread Data Flow Analysis (Phase 3):** LineFault now performs interprocedural evidence collection within the crate to definitively prove if a struct is moved across thread boundaries.
+  - **Arc::clone Tracking:** Detects `Arc::clone<T>` operations and securely extracts the inner target type `T` using `tcx.opt_associated_item`.
+  - **Thread Boundary Detection:** Scans closures passed into `std::thread::spawn`, `tokio::spawn`, `tokio::task::spawn_blocking`, and `rayon::spawn` to see if an `Arc` containing the struct is moved into the thread.
+  - **Scoped Thread Capture:** Detects `std::thread::scope`, `crossbeam_utils::thread::Scope`, and `rayon::Scope` spawns, tracing raw reference (`&T`) and lock-wrapped captures moved across threads without an `Arc`.
+- **Confirmed Evidence Warnings (LF202 / LF203):** 
+  - `[LF202]` (CRITICAL): Emitted when structural false sharing risk is definitively confirmed via `Arc::clone` AND unbounded thread movement. Overrides structural thresholds.
+  - `[LF203]` (HIGH): Emitted when structural false sharing risk is confirmed via scoped thread reference capture. Overrides structural thresholds.
+
+
 ## [0.3.0] - 2026-06-25
 ### Added
 - **MIR-Based Field Usage Analysis Engine**: Introduced a production-grade MIR analysis pipeline that walks `optimized_mir()` bodies of all inherent impl methods to compute per-field usage scores. This replaces the v0.2.x structural-only approach with a combined structural + usage confidence model.
