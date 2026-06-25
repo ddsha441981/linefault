@@ -124,6 +124,26 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `SharedState`
 
 **Key Limitation:** Usage scoring only covers intra-crate `impl` methods. If your struct is primarily accessed by downstream crates, the usage score will be 0. The structural analysis still applies in this case.
 
+### ⚙️ Configuring LF200 via `linefault.toml`
+
+Create a `linefault.toml` in your workspace root to control LF200 behavior:
+
+```toml
+# linefault.toml
+# Suppress warnings below this confidence level.
+# Valid values: LOW, MEDIUM, HIGH, VERY_HIGH
+min_confidence = "MEDIUM"
+```
+
+| Value | Effect |
+|---|---|
+| `LOW` (default) | Show all warnings |
+| `MEDIUM` | Suppress LOW confidence warnings |
+| `HIGH` | Only show HIGH and VERY_HIGH |
+| `VERY_HIGH` | Only show VERY_HIGH (strictest) |
+
+**Automatic suppression:** Even without a config file, LF200 warnings are suppressed when `usage_score == 0` AND `SharingEvidence == None` (the struct has no concurrent primitives and no usage).
+
 ---
 
 ## 🛠️ Configuration & Advanced Linting
@@ -221,6 +241,13 @@ LineFault has been extensively tested against real-world synchronization primiti
 * ✅ **Rayon**
 * ✅ **lock_api** / **parking_lot**
 * ✅ **Custom Torture Suite** (14+ deep structural layouts including PhantomData, Nested Generics, and Packed Structs)
+
+**v0.3.0 MIR Usage Baselines:**
+
+| Codebase | Structural (v0.2) | LF200 (v0.3) | Notes |
+|---|---|---|---|
+| **Hashbrown** | 0 | 0 | Zero false positive rate maintained |
+| **RipDedup** | 5 | 3 (AppState, LatencyHistogram, Metrics) | Reduced FP count with usage scoring |
 
 ---
 
