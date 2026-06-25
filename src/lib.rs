@@ -10,6 +10,7 @@ extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_abi;
 
+pub mod config;
 pub mod memory_ordering;
 pub mod mir_usage;
 
@@ -535,6 +536,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 // ============================================================
                 // LF200/LF201: Usage-aware false sharing (v0.3.0 Phase 1)
                 // ============================================================
+                let lf_config = config::LinefaultConfig::load();
+                let min_confidence_level = lf_config.min_confidence_level();
+
                 let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
                 let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
 
@@ -573,7 +577,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         .filter(|s| s.loop_body_hits > 0)
                         .count();
 
-                    if confidence >= mir_usage::ConfidenceLevel::Medium {
+                    if confidence >= min_confidence_level {
                         // LF200: Usage-aware warning
                         let msg = format!(
                             "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \

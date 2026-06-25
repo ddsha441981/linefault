@@ -1,0 +1,4 @@
+# LineFault Configuration
+# Set minimum confidence level for LF200 warnings.
+# Valid values: LOW, MEDIUM, HIGH, VERY_HIGH
+min_confidence = "VERY_HIGH"
