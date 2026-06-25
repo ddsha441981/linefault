@@ -146,12 +146,12 @@ pub fn detect_sharing_evidence<'tcx>(
 
 declare_lint! {
     /// ### What it does
-    /// **SPIKE ONLY** — Emits diagnostic notes showing MIR usage analysis results
-    /// for structs with concurrent primitives. This lint exists purely to validate
-    /// the MIR analysis architecture and will be replaced by LF200/LF201 in v0.3.0.
+    /// **DEBUG ONLY** — Emits diagnostic notes showing MIR usage analysis results
+    /// for structs with concurrent primitives. Silent by default.
+    /// Enable with `#[warn(linefault_mir_spike)]` for development/debugging.
     pub LINEFAULT_MIR_SPIKE,
-    Warn,
-    "v0.3.0 spike: MIR-based field usage analysis proof-of-concept"
+    Allow,
+    "v0.3.0 debug: MIR-based field usage analysis (silent by default)"
 }
 
 declare_lint_pass!(MirUsageSpike => [LINEFAULT_MIR_SPIKE]);

@@ -25,20 +25,6 @@ LL | | }
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
 
-warning: [MIR-SPIKE] Struct `HotCounter`: analyzed 1 impl methods
-  --> $DIR/lf200_usage_scoring.rs:12:1
-   |
-LL | / struct HotCounter {
-LL | |     reads: AtomicU64,
-LL | |     writes: AtomicU64,
-LL | | }
-   | |_^
-   |
-   = note: field[0]: reads=1, writes=0, atomic_ops=1, loop_hits=2, nested_loop_hits=0, methods=1
-   = note: field[1]: reads=1, writes=0, atomic_ops=1, loop_hits=2, nested_loop_hits=0, methods=1
-   = note: analyzed: HotCounter::hammer
-   = note: `#[warn(linefault_mir_spike)]` on by default
-
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `x`, `y` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/lf200_usage_scoring.rs:27:1
    |
@@ -89,17 +75,5 @@ LL | | }
    = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
-warning: [MIR-SPIKE] Struct `LightStruct`: analyzed 1 impl methods
-  --> $DIR/lf200_usage_scoring.rs:33:1
-   |
-LL | / struct LightStruct {
-LL | |     counter: AtomicU64,
-LL | |     flag: AtomicU64,
-LL | | }
-   | |_^
-   |
-   = note: field[0]: reads=1, writes=0, atomic_ops=1, loop_hits=0, nested_loop_hits=0, methods=1
-   = note: analyzed: LightStruct::bump
-
-warning: 8 warnings emitted
+warning: 6 warnings emitted
 
