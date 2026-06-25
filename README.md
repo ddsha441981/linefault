@@ -56,7 +56,7 @@ Rust's borrow checker guarantees thread **safety** (no data races), but it offer
 - **Dual-Dimension Confidence Tagging:** Clearly labels each warning with two distinct tags:
   - `[Type Confidence]`: Indicates if types were exactly matched (`High`) or generic parameters had to be mocked (`Estimate (T substituted)`).
   - `[Alignment]`: Checks if your struct itself has the required `#[repr(align(128))]`. If not, it warns that the internal padding guarantees are `Unconfirmed`.
-- **Safe Generic Substitution:** Gracefully handles generic structs by substituting generic arguments with `[u8; CACHE_LINE_SIZE]` during layout computation to prevent monomorphization panics while keeping offset estimates pessimistic and safe.
+- **Safe Generic Substitution:** Gracefully handles generic structs using trait-bound-aware resolution via `tcx.predicates_of()`. `T: Copy` types are substituted with 8-byte dummies, `T: Send/Sync` with 128-byte cache-line dummies, and unbounded types with pessimistic 128-byte dummies. Const generics (`N`) are resolved via `tcx.const_param_default()` with a safe `N=1` fallback to prevent monomorphization panics.
 
 ---
 
@@ -211,7 +211,7 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
 1. **Intra-Crate Usage Only (v0.3.0):** LF200's usage scoring analyzes only `impl` methods defined in the *same crate* as the struct. Cross-crate and downstream access patterns are invisible. If your struct has no local `impl` methods, usage_score=0 and confidence relies entirely on structural analysis.
-2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `[u8; CACHE_LINE_SIZE]`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset is a pessimistic fallback.
+2. **Generics Substitution Strategy:** Generic type parameters are resolved using trait-bound-aware sizing (`Copy` → 8B, `Send/Sync` → 128B, unbounded → 128B). Const generics use declared defaults or fallback to `N=1`. While this prevents monomorphization panics and provides safe estimates, the computed offsets remain approximations — actual monomorphized layouts may differ.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
 4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis currently truncates at a nesting depth of 5. Deeply nested structures beyond this limit may silently report incomplete offsets.
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
@@ -231,7 +231,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | Arrays           | ✅      |
 | repr(C)          | ✅      |
 | repr(align)      | ✅      |
-| Const generics   | 🚧     |
+| Const generics   | ✅      |
 | MIR Usage Scoring (LF200) | ✅ |
 | Iterator Chain Detection  | ✅ |
 | Loop Depth Weighting      | ✅ |
@@ -240,7 +240,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | Unions           | ❌     |
 
 **Status Notes & Future Work:**
-* 🚧 **Const Generics:** Currently skipped. `rustc` requires known constant values (e.g. `N`) to calculate memory layouts. Planned approaches include constant substitution during layout computation to bypass monomorphization panics and safely extract offsets.
+* ✅ **Const Generics (v0.4.0):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
 * ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout.
 * ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
 

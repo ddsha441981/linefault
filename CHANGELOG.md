@@ -13,6 +13,17 @@ All notable changes to this project will be documented in this file.
 - **Confirmed Evidence Warnings (LF202 / LF203):** 
   - `[LF202]` (CRITICAL): Emitted when structural false sharing risk is definitively confirmed via `Arc::clone` AND unbounded thread movement. Overrides structural thresholds.
   - `[LF203]` (HIGH): Emitted when structural false sharing risk is confirmed via scoped thread reference capture. Overrides structural thresholds.
+- **Trait-Aware Generic Type Resolution (Phase 4):** Replaced the blanket `[u8; 128]` dummy substitution with a predicate-aware sizing strategy using `tcx.predicates_of()`.
+  - **Copy-bound types** (`T: Copy`): Substituted with 8-byte dummy (small primitive estimate). Confidence tag: `EstimateCopyBound`.
+  - **Send/Sync-bound types** (`T: Send` or `T: Sync`): Substituted with 128-byte dummy (pessimistic cache-line estimate). Confidence tag: `EstimateSendSync`.
+  - **Unbounded types**: Substituted with 128-byte dummy (maximum pessimism). Confidence tag: `EstimateUnbounded`.
+- **Const Generic Safety (Phase 4):** Integrated `tcx.const_param_default()` to resolve const generic parameters with their declared defaults. For const generics without defaults, a safe fallback of `N=1` is injected via `ty::Const::from_target_usize()` to prevent monomorphization layout panics. Structs like `[AtomicUsize; N]` are now fully analyzed instead of being skipped.
+- **Dynamic Type Confidence Labels:** Warning messages now display granular confidence tags (`EstimateCopyBound`, `EstimateSendSync`, `EstimateUnbounded`) instead of the generic `Estimate (T substituted)`, giving users precise visibility into how the linter resolved each generic parameter.
+
+### Fixed
+- Removed the `unsupported_const` early-return guard that caused all const-generic structs to be silently skipped during analysis.
+- Fixed duplicate `has_generics` variable declaration.
+- Resolved `ty::Const::from_usize` API mismatch — migrated to `ty::Const::from_target_usize()` for nightly-2026-04-16 compatibility.
 
 
 ## [0.3.0] - 2026-06-25

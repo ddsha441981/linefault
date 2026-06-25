@@ -308,12 +308,13 @@ fn analyze_variant<'tcx>(
     layout: rustc_middle::ty::layout::TyAndLayout<'tcx>,
     dummy_args: ty::GenericArgsRef<'tcx>,
     has_generics: bool,
+    type_confidence_msg: String,
     cache_line_size: u64,
     struct_align: u64,
 ) {
     let get_confidence_msg = |d1: bool, d2: bool| -> (String, String) {
         let type_confidence = if has_generics && (d1 || d2) {
-            "[Type Confidence: Estimate (T substituted)]".to_string()
+            type_confidence_msg.clone()
         } else {
             "[Type Confidence: High]".to_string()
         };
@@ -626,26 +627,52 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         let def_id = item.owner_id.to_def_id();
 
         let mut has_generics = false;
-        let mut unsupported_const = false;
-        for param in hir_generics.params {
+        for _ in hir_generics.params {
             has_generics = true;
-            if let rustc_hir::GenericParamKind::Const { .. } = param.kind {
-                unsupported_const = true;
-            }
-        }
-        if unsupported_const {
-            return;
         }
 
         let arch_str = cx.tcx.sess.target.arch.to_string();
         let cache_line_size = get_cache_line_size(&arch_str);
 
+        let mut type_confidence_msg = "[Type Confidence: Estimate (T substituted)]".to_string();
+
         let dummy_args = ty::GenericArgs::for_item(cx.tcx, def_id, |param, _| match param.kind {
             ty::GenericParamDefKind::Type { .. } => {
-                ty::Ty::new_array(cx.tcx, cx.tcx.types.u8, cache_line_size).into()
+                let mut size = cache_line_size;
+                let mut is_copy = false;
+                let mut is_send_sync = false;
+                
+                let predicates = cx.tcx.predicates_of(def_id);
+                for (predicate, _) in predicates.predicates {
+                    if let Some(trait_ref) = predicate.as_trait_clause() {
+                        let trait_def_id = trait_ref.def_id();
+                        let path = cx.tcx.def_path_str(trait_def_id);
+                        if path.ends_with("::Copy") { is_copy = true; }
+                        if path.ends_with("::Send") || path.ends_with("::Sync") { is_send_sync = true; }
+                    }
+                }
+                
+                if is_copy {
+                    size = 8;
+                    type_confidence_msg = "[Type Confidence: EstimateCopyBound]".to_string();
+                } else if is_send_sync {
+                    size = 128;
+                    type_confidence_msg = "[Type Confidence: EstimateSendSync]".to_string();
+                } else {
+                    size = 128;
+                    type_confidence_msg = "[Type Confidence: EstimateUnbounded]".to_string();
+                }
+                
+                ty::Ty::new_array(cx.tcx, cx.tcx.types.u8, size).into()
             }
             ty::GenericParamDefKind::Lifetime => cx.tcx.lifetimes.re_erased.into(),
-            ty::GenericParamDefKind::Const { .. } => cx.tcx.consts.true_.into(),
+            ty::GenericParamDefKind::Const { has_default, .. } => {
+                if has_default {
+                    cx.tcx.const_param_default(param.def_id).instantiate_identity().into()
+                } else {
+                    ty::Const::from_target_usize(cx.tcx, 1).into()
+                }
+            }
         });
 
         let ty = cx.tcx.type_of(def_id).instantiate(cx.tcx, dummy_args);
@@ -673,7 +700,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
             rustc_hir::ItemKind::Struct(_, _, variant_data) => {
                 analyze_variant(
                     cx, item.span, None, variant_data, full_layout,
-                    dummy_args, has_generics, cache_line_size, struct_align,
+                    dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align,
                 );
 
                 // ============================================================
@@ -738,11 +765,10 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 for (i, hir_variant) in enum_def.variants.iter().enumerate() {
                     let variant_idx = rustc_abi::VariantIdx::from_usize(i);
                     let variant_layout = full_layout.for_variant(cx, variant_idx);
-                    analyze_variant(
-                        cx, hir_variant.span, Some(hir_variant.ident.name.to_string()),
-                        &hir_variant.data, variant_layout,
-                        dummy_args, has_generics, cache_line_size, struct_align,
-                    );
+                        analyze_variant(
+                            cx, item.span, Some(hir_variant.ident.name.to_string()), &hir_variant.data, variant_layout,
+                            dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align,
+                        );
                 }
             }
             _ => {}
