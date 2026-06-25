@@ -11,6 +11,7 @@ extern crate rustc_span;
 extern crate rustc_abi;
 
 pub mod memory_ordering;
+pub mod mir_usage;
 
 use rustc_lint::LateLintPass;
 use rustc_middle::ty;
@@ -57,9 +58,14 @@ declare_lint_pass!(Linefault => [LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_AR
 
 #[unsafe(no_mangle)]
 pub fn register_lints(_sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
-    lint_store.register_lints(&[&LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC, &memory_ordering::LINEFAULT_MEMORY_ORDERING]);
+    lint_store.register_lints(&[
+        &LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC,
+        &memory_ordering::LINEFAULT_MEMORY_ORDERING,
+        &mir_usage::LINEFAULT_MIR_SPIKE,
+    ]);
     lint_store.register_late_pass(|_| Box::new(Linefault));
     lint_store.register_late_pass(|_| Box::new(memory_ordering::MemoryOrdering));
+    lint_store.register_late_pass(|_| Box::new(mir_usage::MirUsageSpike));
 }
 
 fn get_cache_line_size(arch: &str) -> u64 {
