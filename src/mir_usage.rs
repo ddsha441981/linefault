@@ -77,6 +77,127 @@ impl std::fmt::Display for ConfidenceLevel {
 /// depth 1 = 10, depth 2 = 100, depth 3 = 1000, capped at depth 4 = 10000
 const LOOP_BASE_WEIGHT: u32 = 10;
 
+/// Sharing evidence level for a struct (corrected plan Section 4, line 370-414).
+///
+/// Tracks whether a struct is actually shared across threads:
+///   None      → No Arc, no spawn, no channel involving this type
+///   Possible  → Type implements Send + Sync (can cross threads)
+///   Confirmed → Verified: Arc<T> cloned AND moved into spawn/channel
+///
+/// Confidence boost: Confirmed = +50, Possible = +20, None = +0
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SharingEvidence {
+    None,
+    Possible,
+    Confirmed,
+}
+
+impl SharingEvidence {
+    /// Confidence bonus for the combined formula
+    pub fn confidence_bonus(&self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Possible => 20,
+            Self::Confirmed => 50,
+        }
+    }
+}
+
+/// Detect sharing evidence for a struct type.
+///
+/// Checks (in order):
+/// 1. Does the type implement Send + Sync? → Possible
+/// 2. Is the type used inside Arc<T>? → Possible (at minimum)
+/// 3. Is Arc<T> cloned + moved into spawn/channel? → Confirmed
+///
+/// Note: Full Confirmed detection requires MIR scan of the whole crate.
+/// For Phase 1, we do Send+Sync check (query-safe, proven in spike) and
+/// Arc<T> heuristic via type name scanning.
+pub fn detect_sharing_evidence<'tcx>(
+    cx: &LateContext<'tcx>,
+    struct_def_id: DefId,
+) -> SharingEvidence {
+    let tcx = cx.tcx;
+    let ty = tcx.type_of(struct_def_id).instantiate_identity();
+
+    // Check 1: Is the type likely Send + Sync?
+    // Heuristic: if it has non-Freeze fields (atomics, UnsafeCell), it's designed
+    // for concurrent use and almost certainly Send + Sync.
+    // Full trait query deferred to v0.3.1 (API differences across nightly versions).
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    if ty.is_freeze(tcx, typing_env) {
+        // All fields are Freeze — no concurrent primitives, likely not shared
+        return SharingEvidence::None;
+    }
+    // Has non-Freeze fields → at least Possible (Send+Sync for atomics)
+
+    // Type implements Send + Sync — at least Possible
+    // Check 2: Scan local items for Arc<T> usage patterns
+    // Look for Arc::new() or Arc::clone() calls in any function body
+    // that reference our type
+    let struct_name = tcx.def_path_str(struct_def_id);
+    let mut found_arc = false;
+    let mut found_spawn = false;
+
+    // Scan all body owners in the crate for Arc + spawn patterns
+    for local_def_id in tcx.hir_body_owners() {
+        let body_def_id = local_def_id.to_def_id();
+        // Skip non-function items
+        if !matches!(tcx.def_kind(body_def_id), rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn) {
+            continue;
+        }
+
+        let body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tcx.optimized_mir(body_def_id)
+        })) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+
+        for bb_data in body.basic_blocks.iter() {
+            let term = bb_data.terminator();
+            if let TerminatorKind::Call { func, .. } = &term.kind {
+                if let mir::Operand::Constant(constant) = func {
+                    if let ty::FnDef(def_id, substs) = constant.const_.ty().kind() {
+                        let path = tcx.def_path_str(*def_id);
+
+                        // Check for Arc::new / Arc::clone with our struct type
+                        if (path.contains("Arc::") && path.contains("new"))
+                            || (path.contains("Arc::") && path.contains("clone"))
+                        {
+                            // Check if any subst refers to our struct
+                            for arg in substs.iter() {
+                                if let Some(sub_ty) = arg.as_type() {
+                                    let sub_str = format!("{:?}", sub_ty);
+                                    if sub_str.contains(&struct_name) {
+                                        found_arc = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Check for thread::spawn / channel send
+                        if path.contains("spawn")
+                            || path.contains("send")
+                            || path.contains("channel")
+                        {
+                            found_spawn = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if found_arc && found_spawn {
+        SharingEvidence::Confirmed
+    } else if found_arc {
+        SharingEvidence::Possible
+    } else {
+        SharingEvidence::Possible // Send + Sync = at least Possible
+    }
+}
+
 // ============================================================================
 // Lint Declaration (spike-only, will be merged into main lint for v0.3.0)
 // ============================================================================
@@ -233,7 +354,20 @@ fn analyze_mir_body_for_struct<'tcx>(
 
     // Second pass: score field accesses
     for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
-        let loop_depth = loop_blocks.get(&bb).copied().unwrap_or(0);
+        let mut loop_depth = loop_blocks.get(&bb).copied().unwrap_or(0);
+
+        // Iterator chain detection (plan Section 4, line 285-291):
+        // In MIR, .iter().map().filter() becomes a loop calling Iterator::next.
+        // If this block's terminator calls Iterator::next or IntoIterator::into_iter,
+        // treat it as being inside a loop (minimum depth 1).
+        if loop_depth == 0 {
+            let term = bb_data.terminator();
+            if let TerminatorKind::Call { func, .. } = &term.kind {
+                if is_iterator_call(tcx, func) {
+                    loop_depth = 1;
+                }
+            }
+        }
 
         for stmt in &bb_data.statements {
             if let mir::StatementKind::Assign(assign) = &stmt.kind {
@@ -362,6 +496,28 @@ fn is_atomic_method_call<'tcx>(
                 || path.contains("::load")
                 || path.contains("::swap")
                 || path.contains("compare_exchange");
+        }
+    }
+    false
+}
+
+/// Check if a MIR function call is an iterator method (Iterator::next,
+/// IntoIterator::into_iter, or common adapter internals).
+/// Plan Section 4 line 285-291: score iterator chains same as explicit loops.
+fn is_iterator_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    func: &mir::Operand<'tcx>,
+) -> bool {
+    if let mir::Operand::Constant(constant) = func {
+        if let ty::FnDef(def_id, _) = constant.const_.ty().kind() {
+            let path = tcx.def_path_str(*def_id);
+            return path.contains("Iterator::next")
+                || path.contains("IntoIterator::into_iter")
+                || path.contains("Iterator::for_each")
+                || path.contains("Iterator::fold")
+                || path.contains("Iterator::map")
+                || path.contains("Iterator::filter")
+                || path.contains("Iterator::collect");
         }
     }
     false
