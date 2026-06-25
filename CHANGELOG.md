@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-06-25 (In Progress)
+### Added
+- **MIR-Based Field Usage Analysis Engine**: Introduced a production-grade MIR analysis pipeline that walks `optimized_mir()` bodies of all inherent impl methods to compute per-field usage scores. This replaces the v0.2.x structural-only approach with a combined structural + usage confidence model.
+  - `[LF200]` (Warn): Usage-aware false sharing detection. Fires when structural layout risk is confirmed by MIR usage evidence (field accesses in loops, atomic operations, `#[inline(always)]` hot paths). Includes intra-crate-only disclaimer.
+  - `[LF201]` (Allow): Low-confidence structural hint. Emitted when structural analysis detects risk but no usage signal exists.
+- **Type-Aware Field Access Extraction**: MIR `Place` projection chains are now walked with full type verification via `body.local_decls`, preventing false matches on unrelated structs' fields.
+- **Atomic Operation Detection via Reference Tracing**: MIR creates temporary references (`_3 = &(*_1).0`) for atomic method receivers. A two-pass analysis now traces these `Ref`/`RawPtr` rvalues back to the originating field index, correctly attributing `fetch_add`, `store`, `load`, `swap`, and `compare_exchange` calls.
+- **Loop Detection via CFG Dominator Back-Edges**: Identifies loop bodies using MIR control-flow graph dominator trees. Loop depth is weighted exponentially (`LOOP_BASE_WEIGHT=10^depth`, capped at depth 4).
+- **Iterator Chain Detection**: Recognizes `Iterator::next`, `IntoIterator::into_iter`, `for_each`, `fold`, `map`, `filter`, and `collect` calls in MIR as virtual loop bodies (minimum loop_depth=1).
+- **`#[inline(always)]` Hot Path Detection**: Detects methods annotated with `#[inline(always)]` via HIR attribute inspection and applies a 2x multiplier to their usage scores as a developer-provided hot-path signal.
+- **Confidence Formula**: Implements `raw = structural_score + log₁₀(max(usage_score, 1) + 1) × 25` with four threshold levels: LOW (<25), MEDIUM (25-50), HIGH (50-75), VERY_HIGH (>75).
+- **SharingEvidence Enum**: Tracks thread-sharing likelihood with three levels (None/Possible/Confirmed) and applies confidence bonuses (+0/+20/+50). Currently uses `is_freeze` heuristic for Possible detection.
+
+### Discovered & Documented
+- **CRITICAL: `hir_body_owners()` + `optimized_mir()` Causes Incremental Compilation ICE**: Scanning all function bodies in a crate from within a `LateLintPass` triggers `lints_that_dont_need_to_run` query hash mismatch (`verify_ich.rs:80` panic). This means `SharingEvidence::Confirmed` detection (Arc<T> + spawn pattern matching) requires a separate pre-pass or callback-based architecture. Deferred to v0.4.0.
+- **`tcx.optimized_mir()` from `LateLintPass` is Safe for Individual Methods**: Accessing MIR for specific `DefId`s (via `inherent_impls()` → `associated_items()` → `optimized_mir()`) does NOT cause query cycles or incremental compilation issues. This validates the core v0.3.0 architecture.
+
+### Changed
+- Merged `extract_field_access` and `extract_field_access_deep` into a single robust `extract_struct_field_access` function that uses `body.local_decls` for type verification through the full projection chain.
+- `is_atomic_method_call` now uses `::store`, `::load`, `::swap` prefixes to avoid false matches on unrelated methods.
+- `visit_rvalue_places` renamed to `visit_rvalue_places_typed` with body-aware type checking.
+
+### Validated
+- **Spike Test Suite**: 5 test structs (BasicCounter, LoopyCounter, MatrixWorker, PureDataStruct, SharedState) all emit correct LF200 [VERY_HIGH] warnings with accurate access counts.
+- **Baseline Targets**: Hashbrown (0 warnings), RipDedup (5 warnings), Warp (15+ warnings) — to be re-verified after Phase 1 completion.
+
+
 ## [0.2.0] - 2026-06-24
 ### Added
 - **Memory Ordering Static Analysis Engine**: Introduced a new suite of lints to detect over-specified `Ordering::SeqCst` usages, saving CPU cycles on heavy memory barriers.

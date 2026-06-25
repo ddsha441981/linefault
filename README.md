@@ -98,6 +98,34 @@ During the v0.2.0 development cycle, LineFault was validated against major produ
 
 ---
 
+## 🔬 MIR Usage Analysis (v0.3.0)
+
+LineFault v0.3.0 introduces **MIR-based field usage scoring** — moving beyond pure structural heuristics to analyze *how* your fields are actually accessed in code. This dramatically reduces false positives and provides production-grade confidence levels.
+
+**New Warning Codes:**
+- **LF200 (Usage-Aware False Sharing):** Fires when structural layout risk is confirmed by MIR usage evidence — field accesses in loops, atomic operations, and `#[inline(always)]` hot paths.
+- **LF201 (Low-Confidence Hint):** Structural risk detected but no usage signal. `Allow` by default.
+
+**How It Works:**
+1. **MIR Body Analysis:** Walks `optimized_mir()` of every inherent impl method to track per-field reads, writes, and atomic operations.
+2. **Loop Detection:** Uses CFG dominator-tree back-edge analysis to identify fields accessed inside loops (weighted 10x per nesting depth).
+3. **Iterator Chain Detection:** Recognizes `.iter().map().filter()` patterns in MIR as virtual loops, scoring them identically to explicit `for` loops.
+4. **Confidence Formula:** `raw = structural_score + log₁₀(max(usage_score, 1) + 1) × 25`, normalized to `LOW/MEDIUM/HIGH/VERY_HIGH` thresholds.
+5. **Sharing Evidence:** Checks if the type has concurrent primitives (`!is_freeze`) to determine thread-sharing likelihood.
+
+**Example Output:**
+```
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `SharedState`
+         are co-located AND accessed 6 times across 3 impl methods (0 in loops)
+  = note: confidence raw=145.0, structural=120, usage=9, sharing=Possible
+  = note: Note: usage score reflects intra-crate impl methods only.
+          Downstream usage patterns are not visible to this analysis.
+```
+
+**Key Limitation:** Usage scoring only covers intra-crate `impl` methods. If your struct is primarily accessed by downstream crates, the usage score will be 0. The structural analysis still applies in this case.
+
+---
+
 ## 🛠️ Configuration & Advanced Linting
 
 To explicitly configure LineFault in your source code (e.g., to deny false sharing or enable the advanced `guarded_data` lint), you must register the tool. Add the following to your crate root (`lib.rs` or `main.rs`):
@@ -141,11 +169,11 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.1.0)
+## ⚠️ Known Limitations (v0.3.0)
 
-LineFault is a **structural heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
+LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
-1. **No Usage Dataflow Analysis:** LineFault flags any interior-mutable field clustering except known single-threaded-only types (`Cell`/`RefCell`/`Rc`). It operates purely on memory layout and does *not* perform full Send/Sync dataflow analysis. `Atomic`/`Mutex`/`RwLock`-based types are always flagged if structurally clustered, regardless of your actual runtime usage pattern. Just because two atomics share a cache line doesn't mean it is false sharing if they are only mutated sequentially. Use `#[allow(linefault)]` to suppress warnings for safe structs.
+1. **Intra-Crate Usage Only (v0.3.0):** LF200's usage scoring analyzes only `impl` methods defined in the *same crate* as the struct. Cross-crate and downstream access patterns are invisible. If your struct has no local `impl` methods, usage_score=0 and confidence relies entirely on structural analysis.
 2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `[u8; CACHE_LINE_SIZE]`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset is a pessimistic fallback.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
 4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis currently truncates at a nesting depth of 5. Deeply nested structures beyond this limit may silently report incomplete offsets.
@@ -164,6 +192,10 @@ LineFault is a **structural heuristic**, not a strict semantic guarantee. Please
 | repr(C)          | ✅      |
 | repr(align)      | ✅      |
 | Const generics   | 🚧     |
+| MIR Usage Scoring (LF200) | ✅ |
+| Iterator Chain Detection  | ✅ |
+| Loop Depth Weighting      | ✅ |
+| SharingEvidence (Confirmed) | 🚧 |
 | Enums            | ✅      |
 | Unions           | ❌     |
 
