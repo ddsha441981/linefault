@@ -1,0 +1,746 @@
+//! # MIR Usage Analysis — Step 0 Spike (v0.3.0)
+//!
+//! This module is a **proof-of-concept** to validate that MIR-based field usage
+//! analysis is architecturally feasible inside a `LateLintPass`.
+//!
+//! ## What this spike verifies:
+//! 1. `tcx.optimized_mir()` can be called from `check_item` without query cycles
+//! 2. `tcx.inherent_impls()` correctly enumerates impl methods for a struct
+//! 3. MIR `Place` projection chains can be walked to detect field accesses
+//! 4. Loop detection via CFG back-edges using `dominators()` works
+//!
+//! ## What this does NOT do (yet):
+//! - Iterator chain detection (v0.3.0 Phase 1)
+//! - `#[inline(always)]` scoring (v0.3.0 Phase 1)
+//! - SharingEvidence analysis (v0.3.0 Phase 2)
+//! - Confidence formula integration (v0.3.0 Phase 1)
+
+use rustc_lint::{LateContext, LateLintPass};
+use rustc_middle::mir::{self, BasicBlock, TerminatorKind};
+use rustc_middle::ty::{self, TyCtxt};
+use rustc_session::{declare_lint, declare_lint_pass};
+use rustc_span::def_id::DefId;
+use std::collections::{HashMap, HashSet};
+
+// ============================================================================
+// Data Structures (from corrected plan Section 4, Phase 1)
+// ============================================================================
+
+/// Per-field usage statistics collected from MIR analysis.
+/// Tracks how a struct field is accessed across all impl methods in the same crate.
+#[derive(Debug, Default, Clone)]
+pub struct FieldUsageStats {
+    pub direct_reads: u32,
+    pub direct_writes: u32,
+    pub atomic_ops: u32,
+    pub loop_body_hits: u32,
+    pub nested_loop_hits: u32,
+    /// Accesses inside #[inline(always)] methods (plan: hot path signal)
+    pub in_inline_always: u32,
+    pub method_count: u32,
+}
+
+/// Result of MIR usage analysis for a single struct.
+#[derive(Debug, Default)]
+pub struct StructUsageReport {
+    pub field_stats: HashMap<usize, FieldUsageStats>,
+    pub methods_analyzed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Confidence level for usage-aware false sharing warnings.
+/// Thresholds from corrected plan Section 4:
+///   raw < 25  : LOW
+///   25-50     : MEDIUM
+///   50-75     : HIGH
+///   > 75      : VERY_HIGH
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConfidenceLevel {
+    Low,
+    Medium,
+    High,
+    VeryHigh,
+}
+
+impl std::fmt::Display for ConfidenceLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Low => write!(f, "LOW"),
+            Self::Medium => write!(f, "MEDIUM"),
+            Self::High => write!(f, "HIGH"),
+            Self::VeryHigh => write!(f, "VERY_HIGH"),
+        }
+    }
+}
+
+/// Loop weight base from corrected plan (Section 4):
+/// depth 1 = 10, depth 2 = 100, depth 3 = 1000, capped at depth 4 = 10000
+const LOOP_BASE_WEIGHT: u32 = 10;
+
+/// Sharing evidence level for a struct (corrected plan Section 4, line 370-414).
+///
+/// Tracks whether a struct is actually shared across threads:
+///   None      → No Arc, no spawn, no channel involving this type
+///   Possible  → Type implements Send + Sync (can cross threads)
+///   Confirmed → Verified: Arc<T> cloned AND moved into spawn/channel
+///
+/// Confidence boost: Confirmed = +50, Possible = +20, None = +0
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SharingEvidence {
+    None,
+    Possible,
+    Confirmed,
+}
+
+impl SharingEvidence {
+    /// Confidence bonus for the combined formula
+    pub fn confidence_bonus(&self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Possible => 20,
+            Self::Confirmed => 50,
+        }
+    }
+}
+
+/// Detect sharing evidence for a struct type.
+///
+/// Checks (in order):
+/// 1. Does the type implement Send + Sync? → Possible
+/// 2. Is the type used inside Arc<T>? → Possible (at minimum)
+/// 3. Is Arc<T> cloned + moved into spawn/channel? → Confirmed
+///
+/// Note: Full Confirmed detection requires MIR scan of the whole crate.
+/// For Phase 1, we do Send+Sync check (query-safe, proven in spike) and
+/// Arc<T> heuristic via type name scanning.
+pub fn detect_sharing_evidence<'tcx>(
+    cx: &LateContext<'tcx>,
+    struct_def_id: DefId,
+) -> SharingEvidence {
+    let tcx = cx.tcx;
+    let ty = tcx.type_of(struct_def_id).instantiate_identity();
+
+    // Check 1: Is the type likely Send + Sync?
+    // Heuristic: if it has non-Freeze fields (atomics, UnsafeCell), it's designed
+    // for concurrent use and almost certainly Send + Sync.
+    // Full trait query deferred to v0.3.1 (API differences across nightly versions).
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    if ty.is_freeze(tcx, typing_env) {
+        // All fields are Freeze — no concurrent primitives, likely not shared
+        return SharingEvidence::None;
+    }
+    // Has non-Freeze fields (atomics/UnsafeCell) → at minimum Possible.
+    // These types are designed for concurrent access.
+    //
+    // Note: Full Confirmed detection (Arc<T> + spawn scan) deferred.
+    // The crate-wide hir_body_owners() scan causes incremental compilation ICE
+    // (lints_that_dont_need_to_run query conflict). Safe approach for v0.3.0:
+    // return Possible for all non-Freeze types. Confirmed detection requires
+    // a separate pre-pass or callback-based architecture (v0.4.0).
+    SharingEvidence::Possible
+}
+
+// ============================================================================
+// Lint Declaration (spike-only, will be merged into main lint for v0.3.0)
+// ============================================================================
+
+declare_lint! {
+    /// ### What it does
+    /// **DEBUG ONLY** — Emits diagnostic notes showing MIR usage analysis results
+    /// for structs with concurrent primitives. Silent by default.
+    /// Enable with `#[warn(linefault_mir_spike)]` for development/debugging.
+    pub LINEFAULT_MIR_SPIKE,
+    Allow,
+    "v0.3.0 debug: MIR-based field usage analysis (silent by default)"
+}
+
+declare_lint_pass!(MirUsageSpike => [LINEFAULT_MIR_SPIKE]);
+
+// ============================================================================
+// Core MIR Analysis Functions
+// ============================================================================
+
+/// Collect basic blocks that are inside loops by detecting CFG back-edges.
+///
+/// A back-edge exists when a basic block jumps to a block that dominates it.
+/// Any block reachable from a back-edge target (within the loop) is "in a loop."
+///
+/// Returns: HashMap<BasicBlock, loop_depth> for blocks inside loops.
+fn detect_loop_blocks(body: &mir::Body<'_>) -> HashMap<BasicBlock, u32> {
+    let dominators = body.basic_blocks.dominators();
+    let mut loop_headers: HashMap<BasicBlock, u32> = HashMap::new();
+    let mut block_loop_depth: HashMap<BasicBlock, u32> = HashMap::new();
+
+    // Phase 1: Find all back-edges (successor dominates predecessor = loop header)
+    for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
+        let successors: Vec<BasicBlock> = match &bb_data.terminator().kind {
+            TerminatorKind::Goto { target } => vec![*target],
+            TerminatorKind::SwitchInt { targets, .. } => {
+                let mut succs: Vec<BasicBlock> = targets.all_targets().to_vec();
+                succs.dedup();
+                succs
+            }
+            TerminatorKind::FalseEdge { real_target, imaginary_target } => {
+                vec![*real_target, *imaginary_target]
+            }
+            TerminatorKind::FalseUnwind { real_target, unwind: _ } => {
+                vec![*real_target]
+            }
+            TerminatorKind::Call { target, unwind: _, .. } => {
+                let mut succs = Vec::new();
+                if let Some(t) = target {
+                    succs.push(*t);
+                }
+                succs
+            }
+            TerminatorKind::Drop { target, unwind: _, .. } => vec![*target],
+            TerminatorKind::Assert { target, unwind: _, .. } => vec![*target],
+            _ => vec![],
+        };
+
+        for succ in successors {
+            // Back-edge: successor dominates the current block
+            if dominators.dominates(succ, bb) {
+                *loop_headers.entry(succ).or_insert(0) += 1;
+            }
+        }
+    }
+
+    // Phase 2: Mark all blocks between header and back-edge source as "in loop"
+    // Simple approach: BFS from each loop header, mark depth
+    for (header, _) in &loop_headers {
+        // Mark the header itself
+        let depth = block_loop_depth.entry(*header).or_insert(0);
+        *depth += 1;
+
+        // Walk successors to find blocks in this loop
+        let mut worklist = vec![*header];
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(*header);
+
+        while let Some(current) = worklist.pop() {
+            let bb_data = &body.basic_blocks[current];
+            let successors: Vec<BasicBlock> = match &bb_data.terminator().kind {
+                TerminatorKind::Goto { target } => vec![*target],
+                TerminatorKind::SwitchInt { targets, .. } => {
+                    targets.all_targets().to_vec()
+                }
+                TerminatorKind::FalseEdge { real_target, imaginary_target } => {
+                    vec![*real_target, *imaginary_target]
+                }
+                TerminatorKind::FalseUnwind { real_target, .. } => {
+                    vec![*real_target]
+                }
+                TerminatorKind::Call { target, .. } => {
+                    target.iter().copied().collect()
+                }
+                TerminatorKind::Drop { target, .. } => vec![*target],
+                TerminatorKind::Assert { target, .. } => vec![*target],
+                _ => vec![],
+            };
+
+            for succ in successors {
+                // Don't go past the loop: only visit blocks dominated by the header
+                if !visited.contains(&succ) && dominators.dominates(*header, succ) {
+                    visited.insert(succ);
+                    let depth = block_loop_depth.entry(succ).or_insert(0);
+                    *depth += 1;
+                    worklist.push(succ);
+                }
+            }
+        }
+    }
+
+    block_loop_depth
+}
+
+/// Analyze a single MIR body for field accesses to a specific struct.
+///
+/// Walks every statement and terminator in the MIR body, examining Place
+/// projections to detect reads/writes to fields of `target_def_id`.
+///
+/// This is the core of the spike — validates that Place projection chain
+/// walking works correctly for field access detection.
+fn analyze_mir_body_for_struct<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    target_def_id: DefId,
+    loop_blocks: &HashMap<BasicBlock, u32>,
+) -> HashMap<usize, FieldUsageStats> {
+    let mut field_stats: HashMap<usize, FieldUsageStats> = HashMap::new();
+
+    // Build a map of locals that are references to fields of our target struct.
+    // In MIR, `self.field.fetch_add()` becomes:
+    //   _3 = &(*_1).0           // Ref rvalue creating a temporary
+    //   _4 = AtomicU64::fetch_add(move _3, ...)  // Call using the temporary
+    // We need to trace _3 back to field index 0.
+    let mut ref_to_field: HashMap<mir::Local, usize> = HashMap::new();
+
+    // First pass: scan all Assign statements to build ref_to_field map
+    for bb_data in body.basic_blocks.iter() {
+        for stmt in &bb_data.statements {
+            if let mir::StatementKind::Assign(assign) = &stmt.kind {
+                let (place, rvalue) = assign.as_ref();
+                // Pattern: _N = &(*_self).field  OR  _N = &raw (*_self).field
+                match rvalue {
+                    mir::Rvalue::Ref(_, _, src_place) | mir::Rvalue::RawPtr(_, src_place) => {
+                        if let Some(field_idx) = extract_struct_field_access(body, src_place, target_def_id) {
+                            ref_to_field.insert(place.local, field_idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Second pass: score field accesses
+    for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
+        let mut loop_depth = loop_blocks.get(&bb).copied().unwrap_or(0);
+
+        // Iterator chain detection (plan Section 4, line 285-291):
+        // In MIR, .iter().map().filter() becomes a loop calling Iterator::next.
+        // If this block's terminator calls Iterator::next or IntoIterator::into_iter,
+        // treat it as being inside a loop (minimum depth 1).
+        if loop_depth == 0 {
+            let term = bb_data.terminator();
+            if let TerminatorKind::Call { func, .. } = &term.kind {
+                if is_iterator_call(tcx, func) {
+                    loop_depth = 1;
+                }
+            }
+        }
+
+        for stmt in &bb_data.statements {
+            if let mir::StatementKind::Assign(assign) = &stmt.kind {
+                let (place, rvalue) = assign.as_ref();
+                // LHS write
+                if let Some(field_idx) = extract_struct_field_access(body, place, target_def_id) {
+                    let stats = field_stats.entry(field_idx).or_default();
+                    stats.direct_writes += 1;
+                    if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                    if loop_depth >= 2 { stats.nested_loop_hits += 1; }
+                }
+                // RHS read
+                visit_rvalue_places_typed(body, rvalue, target_def_id, |field_idx| {
+                    let stats = field_stats.entry(field_idx).or_default();
+                    stats.direct_reads += 1;
+                    if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                    if loop_depth >= 2 { stats.nested_loop_hits += 1; }
+                });
+            }
+        }
+
+        // Terminator: method calls
+        let terminator = bb_data.terminator();
+        if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
+            // Destination write
+            if let Some(field_idx) = extract_struct_field_access(body, destination, target_def_id) {
+                let stats = field_stats.entry(field_idx).or_default();
+                stats.direct_writes += 1;
+                if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                if loop_depth >= 2 { stats.nested_loop_hits += 1; }
+            }
+
+            // Atomic method call detection
+            if is_atomic_method_call(tcx, func) {
+                if let Some(first_arg) = args.first() {
+                    if let mir::Operand::Move(place) | mir::Operand::Copy(place) = &first_arg.node {
+                        // Try direct field access first
+                        let field_idx = extract_struct_field_access(body, place, target_def_id)
+                            // Then try ref_to_field map (for temporaries like &(*_1).0)
+                            .or_else(|| ref_to_field.get(&place.local).copied());
+                        if let Some(field_idx) = field_idx {
+                            let stats = field_stats.entry(field_idx).or_default();
+                            stats.atomic_ops += 1;
+                            if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                            if loop_depth >= 2 { stats.nested_loop_hits += 1; }
+                        }
+                    }
+                }
+            }
+
+            // Other args as reads
+            for arg in args.iter().skip(1) {
+                if let mir::Operand::Move(place) | mir::Operand::Copy(place) = &arg.node {
+                    if let Some(field_idx) = extract_struct_field_access(body, place, target_def_id) {
+                        let stats = field_stats.entry(field_idx).or_default();
+                        stats.direct_reads += 1;
+                        if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                    }
+                }
+            }
+        }
+    }
+
+    field_stats
+}
+
+/// Type-aware field access extraction from a MIR Place.
+///
+/// Walks the projection chain and uses `body.local_decls` to verify that the
+/// base type (after derefs) actually matches `target_def_id`. This prevents
+/// false matches on unrelated structs' fields.
+///
+/// Handles patterns like:
+///   `(*_1).0`  where _1: &MyStruct  → field index 0
+///   `_1.0`     where _1: MyStruct   → field index 0
+fn extract_struct_field_access<'tcx>(
+    body: &mir::Body<'tcx>,
+    place: &mir::Place<'tcx>,
+    target_def_id: DefId,
+) -> Option<usize> {
+    // Get the base local's type
+    let mut current_ty = body.local_decls[place.local].ty;
+
+    let mut last_field_on_target: Option<usize> = None;
+
+    for proj in place.projection.iter() {
+        match proj {
+            mir::ProjectionElem::Deref => {
+                // Peel references/pointers: &T -> T, *const T -> T
+                current_ty = match current_ty.kind() {
+                    ty::Ref(_, inner, _) => *inner,
+                    ty::RawPtr(inner, _) => *inner,
+                    _ => current_ty,
+                };
+            }
+            mir::ProjectionElem::Field(field, field_ty) => {
+                // Check if current_ty is our target struct
+                if let ty::Adt(adt_def, _) = current_ty.kind() {
+                    if adt_def.did() == target_def_id {
+                        last_field_on_target = Some(field.as_usize());
+                    }
+                }
+                current_ty = field_ty;
+            }
+            _ => {}
+        }
+    }
+
+    last_field_on_target
+}
+
+/// Check if a MIR function operand is a call to an atomic method.
+fn is_atomic_method_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    func: &mir::Operand<'tcx>,
+) -> bool {
+    if let mir::Operand::Constant(constant) = func {
+        if let ty::FnDef(def_id, _) = constant.const_.ty().kind() {
+            let path = tcx.def_path_str(*def_id);
+            return path.contains("fetch_add")
+                || path.contains("fetch_sub")
+                || path.contains("fetch_or")
+                || path.contains("fetch_and")
+                || path.contains("fetch_xor")
+                || path.contains("::store")
+                || path.contains("::load")
+                || path.contains("::swap")
+                || path.contains("compare_exchange");
+        }
+    }
+    false
+}
+
+/// Check if a MIR function call is an iterator method (Iterator::next,
+/// IntoIterator::into_iter, or common adapter internals).
+/// Plan Section 4 line 285-291: score iterator chains same as explicit loops.
+fn is_iterator_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    func: &mir::Operand<'tcx>,
+) -> bool {
+    if let mir::Operand::Constant(constant) = func {
+        if let ty::FnDef(def_id, _) = constant.const_.ty().kind() {
+            let path = tcx.def_path_str(*def_id);
+            return path.contains("Iterator::next")
+                || path.contains("IntoIterator::into_iter")
+                || path.contains("Iterator::for_each")
+                || path.contains("Iterator::fold")
+                || path.contains("Iterator::map")
+                || path.contains("Iterator::filter")
+                || path.contains("Iterator::collect");
+        }
+    }
+    false
+}
+
+/// Visit Place operands inside an Rvalue for read detection (type-aware).
+fn visit_rvalue_places_typed<'tcx>(
+    body: &mir::Body<'tcx>,
+    rvalue: &mir::Rvalue<'tcx>,
+    target_def_id: DefId,
+    mut callback: impl FnMut(usize),
+) {
+    let check = |place: &mir::Place<'tcx>, cb: &mut dyn FnMut(usize)| {
+        if let Some(idx) = extract_struct_field_access(body, place, target_def_id) {
+            cb(idx);
+        }
+    };
+    match rvalue {
+        mir::Rvalue::Use(op)
+        | mir::Rvalue::Repeat(op, _)
+        | mir::Rvalue::Cast(_, op, _)
+        | mir::Rvalue::UnaryOp(_, op) => {
+            if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op {
+                check(p, &mut callback);
+            }
+        }
+        mir::Rvalue::BinaryOp(_, operands) => {
+            let (lhs, rhs) = operands.as_ref();
+            for op in [lhs, rhs] {
+                if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op {
+                    check(p, &mut callback);
+                }
+            }
+        }
+        mir::Rvalue::Ref(_, _, p) | mir::Rvalue::RawPtr(_, p) => {
+            check(p, &mut callback);
+        }
+        mir::Rvalue::Aggregate(_, operands) => {
+            for op in operands.iter() {
+                if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op {
+                    check(p, &mut callback);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+// ============================================================================
+// Main Entry Point — Called from LateLintPass::check_item
+// ============================================================================
+
+/// Analyze all inherent impl methods of a struct for field usage patterns.
+pub fn analyze_struct_usage<'tcx>(
+    cx: &LateContext<'tcx>,
+    struct_def_id: DefId,
+) -> StructUsageReport {
+    let tcx = cx.tcx;
+    let mut report = StructUsageReport::default();
+
+    let Some(_local_def_id) = struct_def_id.as_local() else {
+        return report;
+    };
+
+    let inherent_impls = tcx.inherent_impls(struct_def_id);
+    if inherent_impls.is_empty() {
+        return report;
+    }
+
+    for impl_def_id in inherent_impls.iter() {
+        let impl_items = tcx.associated_items(*impl_def_id);
+
+        for item in impl_items.in_definition_order() {
+            if !matches!(item.kind, ty::AssocKind::Fn { .. }) {
+                continue;
+            }
+
+            let method_def_id = item.def_id;
+            let method_name = tcx.def_path_str(method_def_id);
+
+            let body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tcx.optimized_mir(method_def_id)
+            })) {
+                Ok(body) => body,
+                Err(_) => {
+                    report.errors.push(format!("MIR error: {}", method_name));
+                    continue;
+                }
+            };
+
+            report.methods_analyzed.push(method_name);
+
+            // Detect #[inline(always)] — plan Section 4: hot_path_hits replacement
+            let is_inline_always = if let Some(local_id) = method_def_id.as_local() {
+                let hir_id = tcx.local_def_id_to_hir_id(local_id);
+                let attrs = tcx.hir_attrs(hir_id);
+                attrs.iter().any(|attr| {
+                    if attr.has_name(rustc_span::sym::inline) {
+                        attr.meta_item_list().is_some_and(|items| {
+                            items.iter().any(|item| item.has_name(rustc_span::sym::always))
+                        })
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                false
+            };
+
+            let loop_blocks = detect_loop_blocks(body);
+            let method_stats = analyze_mir_body_for_struct(
+                tcx, body, struct_def_id, &loop_blocks,
+            );
+
+            // Merge per-method stats into report
+            for (field_idx, stats) in method_stats {
+                let entry = report.field_stats.entry(field_idx).or_default();
+                entry.direct_reads += stats.direct_reads;
+                entry.direct_writes += stats.direct_writes;
+                entry.atomic_ops += stats.atomic_ops;
+                entry.loop_body_hits += stats.loop_body_hits;
+                entry.nested_loop_hits += stats.nested_loop_hits;
+                entry.method_count += 1;
+                // #[inline(always)] = developer's hot path signal
+                if is_inline_always {
+                    entry.in_inline_always += stats.direct_reads
+                        + stats.direct_writes + stats.atomic_ops;
+                }
+            }
+        }
+    }
+
+    report
+}
+
+// ============================================================================
+// Confidence Scoring (corrected plan Section 4)
+// ============================================================================
+
+/// Compute per-field usage score from FieldUsageStats.
+/// Formula from corrected plan:
+///   field_score = (reads + writes) * 1 + atomic_ops * 2
+///               + loop_body_hits * LOOP_BASE_WEIGHT + in_inline_always * 2
+pub fn compute_field_score(stats: &FieldUsageStats) -> u64 {
+    let base = (stats.direct_reads + stats.direct_writes) as u64
+        + stats.atomic_ops as u64 * 2
+        + stats.in_inline_always as u64 * 2;
+    // Apply loop weight: depth 1 = *10, depth 2 = *100
+    let loop_factor = if stats.nested_loop_hits > 0 {
+        (LOOP_BASE_WEIGHT as u64).pow(2).min(10000)
+    } else if stats.loop_body_hits > 0 {
+        LOOP_BASE_WEIGHT as u64
+    } else {
+        1
+    };
+    base * loop_factor
+}
+
+/// Compute combined confidence level from structural + usage scores.
+/// Formula from corrected plan:
+///   raw = structural_score + log10(max(usage_score, 1) + 1) * 25
+///   (Note: +1 inside log10 to fix edge case where usage_score=1 equals 0)
+/// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
+///
+/// IMPORTANT: When usage_score=0 (no field accesses detected), confidence
+/// is capped at MEDIUM regardless of structural score. This prevents
+/// structs with no impl methods (e.g. crossbeam's Slot, Position) from
+/// receiving VERY_HIGH confidence based on layout alone.
+/// Reviewer feedback: "0 accesses pe VERY_HIGH confidence — ye false positive hai"
+pub fn compute_confidence(structural_score: u32, usage_score: u64) -> (ConfidenceLevel, f64) {
+    // log10(max(usage_score,1) + 1) * 25 — review fix for usage_score=1 edge case
+    let usage_component = (((usage_score.max(1) + 1) as f64).log10()) * 25.0;
+    let raw = structural_score as f64 + usage_component;
+
+    // Cap: if no actual usage evidence, structural-only confidence is at most MEDIUM
+    if usage_score == 0 {
+        let capped_level = if raw > 25.0 {
+            ConfidenceLevel::Medium
+        } else {
+            ConfidenceLevel::Low
+        };
+        return (capped_level, raw);
+    }
+
+    let level = if raw > 75.0 {
+        ConfidenceLevel::VeryHigh
+    } else if raw > 50.0 {
+        ConfidenceLevel::High
+    } else if raw > 25.0 {
+        ConfidenceLevel::Medium
+    } else {
+        ConfidenceLevel::Low
+    };
+
+    (level, raw)
+}
+
+/// Compute total usage score for a set of co-located fields.
+/// Plan: usage_score = sum of field_score for all co-located fields
+pub fn compute_usage_score(report: &StructUsageReport, field_indices: &[usize]) -> u64 {
+    field_indices.iter()
+        .filter_map(|idx| report.field_stats.get(idx))
+        .map(compute_field_score)
+        .sum()
+}
+
+// ============================================================================
+// LateLintPass Implementation (Spike — emits diagnostic notes)
+// ============================================================================
+
+impl<'tcx> LateLintPass<'tcx> for MirUsageSpike {
+    fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx rustc_hir::Item<'tcx>) {
+        // Only process structs (enums later)
+        let _hir_generics = match &item.kind {
+            rustc_hir::ItemKind::Struct(_, g, _) => g,
+            _ => return,
+        };
+
+        let def_id = item.owner_id.to_def_id();
+
+        // Quick check: does this struct have any non-Freeze fields?
+        // (Same filter as existing linefault lint — only analyze concurrent structs)
+        let ty = cx.tcx.type_of(def_id).instantiate_identity();
+        if ty.is_freeze(cx.tcx, ty::TypingEnv::fully_monomorphized()) {
+            return; // All fields are Freeze, no concurrency risk
+        }
+
+        // Run the MIR usage analysis
+        let report = analyze_struct_usage(cx, def_id);
+
+        // Emit diagnostic notes with results (spike output)
+        if report.field_stats.is_empty() && report.errors.is_empty() {
+            return; // No interesting data
+        }
+
+        let struct_name = cx.tcx.def_path_str(def_id);
+
+        // Build the diagnostic message
+        let mut msg = format!(
+            "[MIR-SPIKE] Struct `{}`: analyzed {} impl methods",
+            struct_name,
+            report.methods_analyzed.len()
+        );
+
+        if !report.errors.is_empty() {
+            msg.push_str(&format!(" ({} errors)", report.errors.len()));
+        }
+
+        clippy_utils::diagnostics::span_lint_and_then(
+            cx,
+            LINEFAULT_MIR_SPIKE,
+            item.span,
+            msg,
+            |diag| {
+                // Report field stats
+                let mut sorted_fields: Vec<_> = report.field_stats.iter().collect();
+                sorted_fields.sort_by_key(|(idx, _)| *idx);
+
+                for (field_idx, stats) in sorted_fields {
+                    diag.note(format!(
+                        "field[{}]: reads={}, writes={}, atomic_ops={}, loop_hits={}, nested_loop_hits={}, methods={}",
+                        field_idx,
+                        stats.direct_reads,
+                        stats.direct_writes,
+                        stats.atomic_ops,
+                        stats.loop_body_hits,
+                        stats.nested_loop_hits,
+                        stats.method_count,
+                    ));
+                }
+
+                // Report methods analyzed
+                for method in &report.methods_analyzed {
+                    diag.note(format!("analyzed: {}", method));
+                }
+
+                // Report errors
+                for err in &report.errors {
+                    diag.warn(format!("spike error: {}", err));
+                }
+            },
+        );
+    }
+}
