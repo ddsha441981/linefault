@@ -101,12 +101,24 @@ pub struct StructRiskInfo {
     pub sharing: mir_usage::SharingEvidence,
     pub confidence: mir_usage::ConfidenceLevel,
     pub raw_score: f64,
+    pub hit_nesting_limit: bool,
 }
 
-#[derive(Default)]
 pub struct Linefault {
     pub confirmed_types: std::collections::HashMap<rustc_span::def_id::DefId, mir_usage::ConfirmedEvidence>,
     pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, StructRiskInfo>,
+    pub max_nesting_depth: usize,
+}
+
+impl Default for Linefault {
+    fn default() -> Self {
+        let config = config::LinefaultConfig::load();
+        Self {
+            confirmed_types: std::collections::HashMap::new(),
+            risky_structs: std::collections::HashMap::new(),
+            max_nesting_depth: config.max_nesting_depth,
+        }
+    }
 }
 
 impl_lint_pass!(Linefault => [
@@ -146,8 +158,11 @@ fn get_primitives_recursive<'tcx>(
     depends_on_t: bool,
     visited: &mut std::collections::HashSet<rustc_span::def_id::DefId>,
     depth: usize,
+    max_nesting_depth: usize,
+    hit_nesting_limit: &mut bool,
 ) -> Vec<(usize, String, u64, Span, bool)> {
-    if depth > 5 {
+    if depth > max_nesting_depth {
+        *hit_nesting_limit = true;
         return vec![(0, name_prefix, base_offset, span, depends_on_t)];
     }
 
@@ -194,7 +209,7 @@ fn get_primitives_recursive<'tcx>(
                     let new_offset = base_offset + field_offset;
                     let new_name = format!("{}.{}", name_prefix, field.name);
                     results.extend(get_primitives_recursive(
-                        cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1
+                        cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1, max_nesting_depth, hit_nesting_limit
                     ));
                 }
             }
@@ -214,7 +229,7 @@ fn get_primitives_recursive<'tcx>(
                 let new_offset = base_offset + field_offset;
                 let new_name = format!("{}.{}", name_prefix, f_idx);
                 results.extend(get_primitives_recursive(
-                    cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1
+                    cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1, max_nesting_depth, hit_nesting_limit
                 ));
             }
         }
@@ -311,7 +326,8 @@ fn analyze_variant<'tcx>(
     type_confidence_msg: String,
     cache_line_size: u64,
     struct_align: u64,
-) {
+    max_nesting_depth: usize,
+) -> bool {
     let get_confidence_msg = |d1: bool, d2: bool| -> (String, String) {
         let type_confidence = if has_generics && (d1 || d2) {
             type_confidence_msg.clone()
@@ -337,6 +353,7 @@ fn analyze_variant<'tcx>(
     let mut primitives: Vec<(usize, String, u64, Span, bool)> = Vec::new();
     let mut all_fields: Vec<(usize, String, u64, Span, bool)> = Vec::new();
     let mut visited: std::collections::HashSet<rustc_span::def_id::DefId> = std::collections::HashSet::new();
+    let mut hit_nesting_limit = false;
 
     for (idx, field_def) in variant_data.fields().iter().enumerate() {
         let field_ty_unsubst = cx.tcx.type_of(field_def.def_id).instantiate_identity();
@@ -347,7 +364,7 @@ fn analyze_variant<'tcx>(
 
         if !field_ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
             let inner_prims = get_primitives_recursive(
-                cx, field_ty, offset, name.clone(), field_def.span, depends_on_t, &mut visited, 1,
+                cx, field_ty, offset, name.clone(), field_def.span, depends_on_t, &mut visited, 1, max_nesting_depth, &mut hit_nesting_limit
             );
             for mut prim in inner_prims {
                 prim.0 = idx;
@@ -510,7 +527,11 @@ fn analyze_variant<'tcx>(
             }
             clippy_utils::diagnostics::span_lint_and_help(cx, LINEFAULT_GUARDED_DATA, item_span, msg, None, get_help_msg(struct_align, cache_line_size));
         }
+        
+        // The hit_nesting_limit is now passed to the caller via hit_nesting_limit bool.
+        // It's also returned by analyze_variant so we can store it in StructRiskInfo.
     }
+    hit_nesting_limit
 }
 
 impl<'tcx> LateLintPass<'tcx> for Linefault {
@@ -698,9 +719,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
         match &item.kind {
             rustc_hir::ItemKind::Struct(_, _, variant_data) => {
-                analyze_variant(
+                let hit_nesting_limit = analyze_variant(
                     cx, item.span, None, variant_data, full_layout,
-                    dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align,
+                    dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align, self.max_nesting_depth,
                 );
 
                 // ============================================================
@@ -758,6 +779,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         sharing,
                         confidence,
                         raw_score,
+                        hit_nesting_limit,
                     });
                 }
             }
@@ -765,10 +787,10 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 for (i, hir_variant) in enum_def.variants.iter().enumerate() {
                     let variant_idx = rustc_abi::VariantIdx::from_usize(i);
                     let variant_layout = full_layout.for_variant(cx, variant_idx);
-                        analyze_variant(
-                            cx, item.span, Some(hir_variant.ident.name.to_string()), &hir_variant.data, variant_layout,
-                            dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align,
-                        );
+                    let _ = analyze_variant(
+                        cx, item.span, Some(hir_variant.ident.name.to_string()), &hir_variant.data, variant_layout,
+                        dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align, self.max_nesting_depth,
+                    );
                 }
             }
             _ => {}
@@ -789,12 +811,18 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     diag.span_note(evidence.spawn_site.unwrap(), "and moved into a spawned thread here");
                     diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
                     diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (Arc + spawn)]");
+                    if info.hit_nesting_limit {
+                        diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                    }
                 });
             } else if let Some(scoped_span) = evidence.scoped_ref_site {
                 let msg = format!("[LF203] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF203, info.item_span, msg, |diag| {
                     diag.span_note(scoped_span, "captured by reference in a scoped thread here");
                     diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (scoped reference capture)]");
+                    if info.hit_nesting_limit {
+                        diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                    }
                 });
             } else {
                 if info.confidence >= min_confidence_level {
@@ -814,6 +842,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             info.raw_score, info.total_structural, info.usage_score, info.sharing
                         ));
                         diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                        if info.hit_nesting_limit {
+                            diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                        }
                     });
                 } else if info.usage_score == 0 && info.sharing == mir_usage::SharingEvidence::None {
                     // Suppress
@@ -824,6 +855,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     );
                     clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF201, info.item_span, msg, |diag| {
                         diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                        if info.hit_nesting_limit {
+                            diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                        }
                     });
                 }
             }

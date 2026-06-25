@@ -22,16 +22,26 @@ pub struct LinefaultConfig {
     /// Default: "LOW" (show everything)
     #[serde(default = "default_min_confidence")]
     pub min_confidence: String,
+    
+    /// Maximum recursive depth when analyzing deeply nested structs.
+    /// Default: 10
+    #[serde(default = "default_max_nesting_depth")]
+    pub max_nesting_depth: usize,
 }
 
 fn default_min_confidence() -> String {
     "LOW".to_string()
 }
 
+fn default_max_nesting_depth() -> usize {
+    10
+}
+
 impl Default for LinefaultConfig {
     fn default() -> Self {
         Self {
             min_confidence: default_min_confidence(),
+            max_nesting_depth: default_max_nesting_depth(),
         }
     }
 }

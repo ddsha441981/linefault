@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
   - **Arc::clone Tracking:** Detects `Arc::clone<T>` operations and securely extracts the inner target type `T` using `tcx.opt_associated_item`.
   - **Thread Boundary Detection:** Scans closures passed into `std::thread::spawn`, `tokio::spawn`, `tokio::task::spawn_blocking`, and `rayon::spawn` to see if an `Arc` containing the struct is moved into the thread.
   - **Scoped Thread Capture:** Detects `std::thread::scope`, `crossbeam_utils::thread::Scope`, and `rayon::Scope` spawns, tracing raw reference (`&T`) and lock-wrapped captures moved across threads without an `Arc`.
+- **Configurable Engine Safety (Phase 5):** 
+  - `max_nesting_depth` is now configurable in `linefault.toml` (default 10) to prevent stack overflows on recursive structs.
+  - Added visual diagnostic notes warning the user transparently when the analysis is truncated due to hitting the max nesting limit.
 - **Confirmed Evidence Warnings (LF202 / LF203):** 
   - `[LF202]` (CRITICAL): Emitted when structural false sharing risk is definitively confirmed via `Arc::clone` AND unbounded thread movement. Overrides structural thresholds.
   - `[LF203]` (HIGH): Emitted when structural false sharing risk is confirmed via scoped thread reference capture. Overrides structural thresholds.
