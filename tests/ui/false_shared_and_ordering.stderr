@@ -13,7 +13,7 @@ LL | | }
                  Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
    = note: `#[warn(linefault)]` on by default
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `FalseShared` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
+warning: [LF200] [MEDIUM] [Alignment: Unconfirmed] fields in `FalseShared` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/false_shared_and_ordering.rs:5:1
    |
 LL | / struct FalseShared {

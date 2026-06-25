@@ -623,10 +623,26 @@ pub fn compute_field_score(stats: &FieldUsageStats) -> u64 {
 ///   raw = structural_score + log10(max(usage_score, 1) + 1) * 25
 ///   (Note: +1 inside log10 to fix edge case where usage_score=1 equals 0)
 /// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
+///
+/// IMPORTANT: When usage_score=0 (no field accesses detected), confidence
+/// is capped at MEDIUM regardless of structural score. This prevents
+/// structs with no impl methods (e.g. crossbeam's Slot, Position) from
+/// receiving VERY_HIGH confidence based on layout alone.
+/// Reviewer feedback: "0 accesses pe VERY_HIGH confidence — ye false positive hai"
 pub fn compute_confidence(structural_score: u32, usage_score: u64) -> (ConfidenceLevel, f64) {
     // log10(max(usage_score,1) + 1) * 25 — review fix for usage_score=1 edge case
     let usage_component = (((usage_score.max(1) + 1) as f64).log10()) * 25.0;
     let raw = structural_score as f64 + usage_component;
+
+    // Cap: if no actual usage evidence, structural-only confidence is at most MEDIUM
+    if usage_score == 0 {
+        let capped_level = if raw > 25.0 {
+            ConfidenceLevel::Medium
+        } else {
+            ConfidenceLevel::Low
+        };
+        return (capped_level, raw);
+    }
 
     let level = if raw > 75.0 {
         ConfidenceLevel::VeryHigh

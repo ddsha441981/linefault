@@ -52,7 +52,7 @@ LL | | }
                  note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
                  Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `NoImplStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
+warning: [LF200] [MEDIUM] [Alignment: Unconfirmed] fields in `NoImplStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/lf200_usage_scoring.rs:27:1
    |
 LL | / struct NoImplStruct {
