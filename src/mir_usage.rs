@@ -20,7 +20,7 @@ use rustc_middle::mir::{self, BasicBlock, TerminatorKind};
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_session::{declare_lint, declare_lint_pass};
 use rustc_span::def_id::DefId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ============================================================================
 // Data Structures (from corrected plan Section 4, Phase 1)
@@ -184,86 +184,91 @@ fn analyze_mir_body_for_struct<'tcx>(
 ) -> HashMap<usize, FieldUsageStats> {
     let mut field_stats: HashMap<usize, FieldUsageStats> = HashMap::new();
 
+    // Build a map of locals that are references to fields of our target struct.
+    // In MIR, `self.field.fetch_add()` becomes:
+    //   _3 = &(*_1).0           // Ref rvalue creating a temporary
+    //   _4 = AtomicU64::fetch_add(move _3, ...)  // Call using the temporary
+    // We need to trace _3 back to field index 0.
+    let mut ref_to_field: HashMap<mir::Local, usize> = HashMap::new();
+
+    // First pass: scan all Assign statements to build ref_to_field map
+    for bb_data in body.basic_blocks.iter() {
+        for stmt in &bb_data.statements {
+            if let mir::StatementKind::Assign(assign) = &stmt.kind {
+                let (place, rvalue) = assign.as_ref();
+                // Pattern: _N = &(*_self).field  OR  _N = &raw (*_self).field
+                match rvalue {
+                    mir::Rvalue::Ref(_, _, src_place) | mir::Rvalue::RawPtr(_, src_place) => {
+                        if let Some(field_idx) = extract_struct_field_access(body, src_place, target_def_id) {
+                            ref_to_field.insert(place.local, field_idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Second pass: score field accesses
     for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
         let loop_depth = loop_blocks.get(&bb).copied().unwrap_or(0);
 
-        // Analyze statements (assignments, etc.)
         for stmt in &bb_data.statements {
-            match &stmt.kind {
-                mir::StatementKind::Assign(assign) => {
-                    let (place, rvalue) = assign.as_ref();
-                    // Check LHS (write)
-                    if let Some(field_idx) = extract_field_access(tcx, place, target_def_id) {
-                        let stats = field_stats.entry(field_idx).or_default();
-                        stats.direct_writes += 1;
-                        if loop_depth >= 1 {
-                            stats.loop_body_hits += 1;
-                        }
-                        if loop_depth >= 2 {
-                            stats.nested_loop_hits += 1;
-                        }
-                    }
-
-                    // Check RHS for reads (Place operands in rvalue)
-                    visit_rvalue_places(tcx, rvalue, target_def_id, |field_idx| {
-                        let stats = field_stats.entry(field_idx).or_default();
-                        stats.direct_reads += 1;
-                        if loop_depth >= 1 {
-                            stats.loop_body_hits += 1;
-                        }
-                        if loop_depth >= 2 {
-                            stats.nested_loop_hits += 1;
-                        }
-                    });
+            if let mir::StatementKind::Assign(assign) = &stmt.kind {
+                let (place, rvalue) = assign.as_ref();
+                // LHS write
+                if let Some(field_idx) = extract_struct_field_access(body, place, target_def_id) {
+                    let stats = field_stats.entry(field_idx).or_default();
+                    stats.direct_writes += 1;
+                    if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                    if loop_depth >= 2 { stats.nested_loop_hits += 1; }
                 }
-                _ => {}
+                // RHS read
+                visit_rvalue_places_typed(body, rvalue, target_def_id, |field_idx| {
+                    let stats = field_stats.entry(field_idx).or_default();
+                    stats.direct_reads += 1;
+                    if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                    if loop_depth >= 2 { stats.nested_loop_hits += 1; }
+                });
             }
         }
 
-        // Analyze terminator (method calls like fetch_add are here)
+        // Terminator: method calls
         let terminator = bb_data.terminator();
         if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
-            // Check if destination writes to our struct's field
-            if let Some(field_idx) = extract_field_access(tcx, destination, target_def_id) {
+            // Destination write
+            if let Some(field_idx) = extract_struct_field_access(body, destination, target_def_id) {
                 let stats = field_stats.entry(field_idx).or_default();
                 stats.direct_writes += 1;
-                if loop_depth >= 1 {
-                    stats.loop_body_hits += 1;
-                }
-                if loop_depth >= 2 {
-                    stats.nested_loop_hits += 1;
-                }
+                if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                if loop_depth >= 2 { stats.nested_loop_hits += 1; }
             }
 
-            // Check if the call is an atomic op (callee is fetch_add, store, load, etc.)
+            // Atomic method call detection
             if is_atomic_method_call(tcx, func) {
-                // Check first arg (self/receiver) for field access
                 if let Some(first_arg) = args.first() {
                     if let mir::Operand::Move(place) | mir::Operand::Copy(place) = &first_arg.node {
-                        // Walk the place to find if it accesses our struct
-                        if let Some(field_idx) = extract_field_access_deep(tcx, place, target_def_id) {
+                        // Try direct field access first
+                        let field_idx = extract_struct_field_access(body, place, target_def_id)
+                            // Then try ref_to_field map (for temporaries like &(*_1).0)
+                            .or_else(|| ref_to_field.get(&place.local).copied());
+                        if let Some(field_idx) = field_idx {
                             let stats = field_stats.entry(field_idx).or_default();
                             stats.atomic_ops += 1;
-                            if loop_depth >= 1 {
-                                stats.loop_body_hits += 1;
-                            }
-                            if loop_depth >= 2 {
-                                stats.nested_loop_hits += 1;
-                            }
+                            if loop_depth >= 1 { stats.loop_body_hits += 1; }
+                            if loop_depth >= 2 { stats.nested_loop_hits += 1; }
                         }
                     }
                 }
             }
 
-            // Check other args for reads
-            for arg in args {
+            // Other args as reads
+            for arg in args.iter().skip(1) {
                 if let mir::Operand::Move(place) | mir::Operand::Copy(place) = &arg.node {
-                    if let Some(field_idx) = extract_field_access(tcx, place, target_def_id) {
+                    if let Some(field_idx) = extract_struct_field_access(body, place, target_def_id) {
                         let stats = field_stats.entry(field_idx).or_default();
                         stats.direct_reads += 1;
-                        if loop_depth >= 1 {
-                            stats.loop_body_hits += 1;
-                        }
+                        if loop_depth >= 1 { stats.loop_body_hits += 1; }
                     }
                 }
             }
@@ -273,63 +278,52 @@ fn analyze_mir_body_for_struct<'tcx>(
     field_stats
 }
 
-/// Extract field access from a Place's projection chain.
+/// Type-aware field access extraction from a MIR Place.
 ///
-/// Walks the projection elements looking for `Field(idx, _)` where the base
-/// type is the struct we're interested in.
+/// Walks the projection chain and uses `body.local_decls` to verify that the
+/// base type (after derefs) actually matches `target_def_id`. This prevents
+/// false matches on unrelated structs' fields.
 ///
-/// This handles the concern from the review:
-/// > "Sirf top-level ProjectionElem::Field se match nahi kar sakte.
-/// >  Poora projection chain walk karna padega."
-fn extract_field_access<'tcx>(
-    _tcx: TyCtxt<'tcx>,
+/// Handles patterns like:
+///   `(*_1).0`  where _1: &MyStruct  → field index 0
+///   `_1.0`     where _1: MyStruct   → field index 0
+fn extract_struct_field_access<'tcx>(
+    body: &mir::Body<'tcx>,
     place: &mir::Place<'tcx>,
-    _target_def_id: DefId,
+    target_def_id: DefId,
 ) -> Option<usize> {
+    // Get the base local's type
+    let mut current_ty = body.local_decls[place.local].ty;
 
-    // Simple first pass: check if any Field projection exists
-    // and the place's base or intermediate type matches our target
-    for proj in place.projection.iter() {
-        if let mir::ProjectionElem::Field(field, _ty) = proj {
-            // Check if the type *before* this projection is our target struct
-            // We reconstruct the type by applying projections up to index i
-            // For the spike, we do a simpler check: if the Place's local type
-            // eventually leads to our struct, we count it.
-            return Some(field.as_usize());
-        }
-    }
-    None
-}
+    let mut last_field_on_target: Option<usize> = None;
 
-/// Deep field access extraction — walks through Deref, Index, and other
-/// projection elements to find field accesses on the target struct.
-///
-/// This is more thorough than `extract_field_access` and handles cases like:
-/// `(*self).field` where self is `&MyStruct` or `&mut MyStruct`
-fn extract_field_access_deep<'tcx>(
-    _tcx: TyCtxt<'tcx>,
-    place: &mir::Place<'tcx>,
-    _target_def_id: DefId,
-) -> Option<usize> {
-    // Walk the full projection chain
-    let mut _found_deref = false;
     for proj in place.projection.iter() {
         match proj {
             mir::ProjectionElem::Deref => {
-                _found_deref = true;
+                // Peel references/pointers: &T -> T, *const T -> T
+                current_ty = match current_ty.kind() {
+                    ty::Ref(_, inner, _) => *inner,
+                    ty::RawPtr(inner, _) => *inner,
+                    _ => current_ty,
+                };
             }
-            mir::ProjectionElem::Field(field, _ty) => {
-                // After a deref, a field access likely means (*self).field
-                return Some(field.as_usize());
+            mir::ProjectionElem::Field(field, field_ty) => {
+                // Check if current_ty is our target struct
+                if let ty::Adt(adt_def, _) = current_ty.kind() {
+                    if adt_def.did() == target_def_id {
+                        last_field_on_target = Some(field.as_usize());
+                    }
+                }
+                current_ty = field_ty;
             }
             _ => {}
         }
     }
-    None
+
+    last_field_on_target
 }
 
-/// Check if a MIR function operand is a call to an atomic method
-/// (fetch_add, fetch_sub, store, load, swap, etc.)
+/// Check if a MIR function operand is a call to an atomic method.
 fn is_atomic_method_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     func: &mir::Operand<'tcx>,
@@ -337,60 +331,56 @@ fn is_atomic_method_call<'tcx>(
     if let mir::Operand::Constant(constant) = func {
         if let ty::FnDef(def_id, _) = constant.const_.ty().kind() {
             let path = tcx.def_path_str(*def_id);
-            // Check for atomic method calls
             return path.contains("fetch_add")
                 || path.contains("fetch_sub")
                 || path.contains("fetch_or")
                 || path.contains("fetch_and")
                 || path.contains("fetch_xor")
-                || path.contains("store")
-                || path.contains("load")
-                || path.contains("swap")
+                || path.contains("::store")
+                || path.contains("::load")
+                || path.contains("::swap")
                 || path.contains("compare_exchange");
         }
     }
     false
 }
 
-/// Visit Place operands inside an Rvalue (used for detecting reads)
-fn visit_rvalue_places<'tcx>(
-    tcx: TyCtxt<'tcx>,
+/// Visit Place operands inside an Rvalue for read detection (type-aware).
+fn visit_rvalue_places_typed<'tcx>(
+    body: &mir::Body<'tcx>,
     rvalue: &mir::Rvalue<'tcx>,
     target_def_id: DefId,
     mut callback: impl FnMut(usize),
 ) {
+    let check = |place: &mir::Place<'tcx>, cb: &mut dyn FnMut(usize)| {
+        if let Some(idx) = extract_struct_field_access(body, place, target_def_id) {
+            cb(idx);
+        }
+    };
     match rvalue {
-        mir::Rvalue::Use(operand)
-        | mir::Rvalue::Repeat(operand, _)
-        | mir::Rvalue::Cast(_, operand, _)
-        | mir::Rvalue::UnaryOp(_, operand) => {
-            if let mir::Operand::Copy(place) | mir::Operand::Move(place) = operand {
-                if let Some(idx) = extract_field_access(tcx, place, target_def_id) {
-                    callback(idx);
-                }
+        mir::Rvalue::Use(op)
+        | mir::Rvalue::Repeat(op, _)
+        | mir::Rvalue::Cast(_, op, _)
+        | mir::Rvalue::UnaryOp(_, op) => {
+            if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op {
+                check(p, &mut callback);
             }
         }
         mir::Rvalue::BinaryOp(_, operands) => {
             let (lhs, rhs) = operands.as_ref();
-            for operand in [lhs, rhs] {
-                if let mir::Operand::Copy(place) | mir::Operand::Move(place) = operand {
-                    if let Some(idx) = extract_field_access(tcx, place, target_def_id) {
-                        callback(idx);
-                    }
+            for op in [lhs, rhs] {
+                if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op {
+                    check(p, &mut callback);
                 }
             }
         }
-        mir::Rvalue::Ref(_, _, place) | mir::Rvalue::RawPtr(_, place) => {
-            if let Some(idx) = extract_field_access(tcx, place, target_def_id) {
-                callback(idx);
-            }
+        mir::Rvalue::Ref(_, _, p) | mir::Rvalue::RawPtr(_, p) => {
+            check(p, &mut callback);
         }
         mir::Rvalue::Aggregate(_, operands) => {
-            for operand in operands.iter() {
-                if let mir::Operand::Copy(place) | mir::Operand::Move(place) = operand {
-                    if let Some(idx) = extract_field_access(tcx, place, target_def_id) {
-                        callback(idx);
-                    }
+            for op in operands.iter() {
+                if let mir::Operand::Copy(p) | mir::Operand::Move(p) = op {
+                    check(p, &mut callback);
                 }
             }
         }
