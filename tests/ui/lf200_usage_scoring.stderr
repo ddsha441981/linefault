@@ -1,4 +1,3 @@
-
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `reads`, `writes` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/lf200_usage_scoring.rs:12:1
    |
@@ -77,3 +76,5 @@ LL | | }
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: 6 warnings emitted
+
+

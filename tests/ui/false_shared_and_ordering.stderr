@@ -1,4 +1,3 @@
-
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/false_shared_and_ordering.rs:5:1
    |
@@ -50,3 +49,5 @@ LL | | }
    = note: `#[warn(linefault_lf200)]` on by default
 
 warning: 4 warnings emitted
+
+
