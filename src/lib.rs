@@ -861,7 +861,11 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         let lf_config = config::LinefaultConfig::load();
         let min_confidence_level = lf_config.min_confidence_level();
 
-        for (&def_id, info) in &self.risky_structs {
+        let mut sorted_risks: Vec<_> = self.risky_structs.values().collect();
+        sorted_risks.sort_by_key(|risk| (risk.item_span.lo(), risk.item_span.hi()));
+
+        for info in sorted_risks {
+            let def_id = self.risky_structs.iter().find(|(_, r)| std::ptr::eq(*r, info)).map(|(&k, _)| k).unwrap();
             let evidence = self.confirmed_types.get(&def_id).cloned().unwrap_or_default();
             
             if evidence.clone_site.is_some() && evidence.spawn_site.is_some() {
