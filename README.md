@@ -206,17 +206,18 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.3.0)
+## ⚠️ Known Limitations (v0.4.0)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
 1. **Intra-Crate Usage Only (v0.3.0):** LF200's usage scoring analyzes only `impl` methods defined in the *same crate* as the struct. Cross-crate and downstream access patterns are invisible. If your struct has no local `impl` methods, usage_score=0 and confidence relies entirely on structural analysis.
 2. **Generics Substitution Strategy:** Generic type parameters are resolved using trait-bound-aware sizing (`Copy` → 8B, `Send/Sync` → 128B, unbounded → 128B). Const generics use declared defaults or fallback to `N=1`. While this prevents monomorphization panics and provides safe estimates, the computed offsets remain approximations — actual monomorphized layouts may differ.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
-4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis currently truncates at a nesting depth of 5. Deeply nested structures beyond this limit may silently report incomplete offsets.
+4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis truncates at a configurable nesting depth (default 10, configurable via `max_nesting_depth` in `linefault.toml`). When truncation occurs, a transparent diagnostic note is emitted.
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
 6. **Consuming Iterators (`IntoIter`):** May appear with structural confidence scores because they inherit the parent struct's concurrent field layout. However, `IntoIter` types take ownership via `into_iter()` and cannot be shared across threads — treat structural warnings on consuming iterators as informational only.
 7. **LF201 Silent by Default:** The `LF201` low-confidence lint is declared at `Allow` level. It will not appear in output unless explicitly enabled with `#![warn(linefault::linefault_lf201)]`. This is intentional — LF201 fires on structural risk with no usage evidence, which produces noise in most codebases.
+8. **Usage Score Does Not Distinguish Read vs Write Frequency:** The confidence scoring formula treats all field accesses equally — a field read 93 times via `.get()` receives the same weight as one written 93 times via `.store()`. This means write-once/read-many patterns (e.g., `OnceLock`/`OnceCell` lazy-init caches) may receive inflated VERY_HIGH confidence scores despite their negligible real-world contention window. When reviewing VERY_HIGH severity warnings on `OnceLock`/`OnceCell` fields, manually verify that the flagged fields are actually written frequently from multiple threads.
 
 ### 🧪 Feature Support Matrix
 

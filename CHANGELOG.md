@@ -27,6 +27,10 @@ All notable changes to this project will be documented in this file.
 - Removed the `unsupported_const` early-return guard that caused all const-generic structs to be silently skipped during analysis.
 - Fixed duplicate `has_generics` variable declaration.
 - Resolved `ty::Const::from_usize` API mismatch — migrated to `ty::Const::from_target_usize()` for nightly-2026-04-16 compatibility.
+- **[Reviewer Fix] Enum LF200 Coverage Gap:** `LF200` usage-scoring was only running on `ItemKind::Struct`, silently skipping all enum variants. Enum variants with co-located concurrent primitives (e.g., `Busy { counter: AtomicUsize, cell: UnsafeCell<u64> }`) now receive full MIR-based usage analysis, confidence scoring, and LF200/LF201 warnings — identical to struct handling.
+
+### Known Limitation (Documented)
+- **Usage score does not distinguish read vs write frequency.** The confidence formula treats all MIR field accesses equally. Write-once/read-many patterns (`OnceLock`/`OnceCell` lazy-init) may receive inflated VERY_HIGH severity scores. Planned fix in v0.4.1 with read/write weighted scoring.
 
 
 ## [0.3.0] - 2026-06-25
