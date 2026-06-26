@@ -61,4 +61,3 @@ LL |         counter.fetch_add(1, Ordering::SeqCst);
 
 warning: 6 warnings emitted
 
-
