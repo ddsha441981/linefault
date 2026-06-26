@@ -77,6 +77,14 @@ impl std::fmt::Display for ConfidenceLevel {
 /// depth 1 = 10, depth 2 = 100, depth 3 = 1000, capped at depth 4 = 10000
 const LOOP_BASE_WEIGHT: u32 = 10;
 
+/// Detailed tracking for confirmed cross-thread sharing (v0.4.0 Phase 2 & 3).
+#[derive(Debug, Default, Clone)]
+pub struct ConfirmedEvidence {
+    pub clone_site: Option<rustc_span::Span>,
+    pub spawn_site: Option<rustc_span::Span>,
+    pub scoped_ref_site: Option<rustc_span::Span>,
+}
+
 /// Sharing evidence level for a struct (corrected plan Section 4, line 370-414).
 ///
 /// Tracks whether a struct is actually shared across threads:
@@ -138,6 +146,53 @@ pub fn detect_sharing_evidence<'tcx>(
     // return Possible for all non-Freeze types. Confirmed detection requires
     // a separate pre-pass or callback-based architecture (v0.4.0).
     SharingEvidence::Possible
+}
+
+// ============================================================================
+// Call Recognition Helpers (v0.4.0 Phase 2 & 3)
+// ============================================================================
+
+/// Helper: Checks if the given def_id is `std::sync::Arc::clone` or `alloc::sync::Arc::clone`.
+pub fn is_arc_clone(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    let path = tcx.def_path_str(def_id);
+    if path == "alloc::sync::Arc::<T, A>::clone" || path == "alloc::sync::Arc::<T>::clone" || path == "std::sync::Arc::<T>::clone" {
+        return true;
+    }
+    
+    // Robust check via associated item
+    if let Some(assoc) = tcx.opt_associated_item(def_id) {
+        if assoc.name().as_str() == "clone" {
+            if let Some(impl_did) = assoc.impl_container(tcx) {
+                let impl_ty = tcx.type_of(impl_did).instantiate_identity();
+                if let ty::Adt(adt_def, _) = impl_ty.kind() {
+                    let struct_path = tcx.def_path_str(adt_def.did());
+                    if struct_path == "alloc::sync::Arc" || struct_path == "std::sync::Arc" {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Helper: Detects standard and async thread spawn APIs.
+pub fn is_thread_spawn(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    let path = tcx.def_path_str(def_id);
+    path.contains("std::thread::spawn") ||
+    path.contains("tokio::spawn") ||
+    path.contains("tokio::task::spawn") ||
+    path.contains("tokio::task::spawn_blocking") ||
+    path.contains("rayon::spawn")
+}
+
+/// Helper: Detects scoped thread spawns.
+pub fn is_scoped_spawn(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    let path = tcx.def_path_str(def_id);
+    path.contains("std::thread::Scope::spawn") ||
+    path.contains("crossbeam_utils::thread::Scope::spawn") ||
+    path.contains("rayon::Scope::spawn") ||
+    path.contains("rayon::ScopeFifo::spawn")
 }
 
 // ============================================================================

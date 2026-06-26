@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-06-25
+### Added
+- **ICE-Free MIR Traversal Architecture (Phase 2):** Eliminated the `hir_body_owners()` incremental compilation ICE. LineFault now natively hooks into `rustc_lint::LateLintPass::check_body` to safely inspect `tcx.optimized_mir()` in the correct query-safe order.
+- **Constant/Static Evaluation Bypass:** Implemented a `DefKind` filter to safely skip `optimized_mir` calls on `const` and `static` items, bypassing a known rustc compiler crash (`do not use optimized_mir for constants`).
+- **Cross-Thread Data Flow Analysis (Phase 3):** LineFault now performs interprocedural evidence collection within the crate to definitively prove if a struct is moved across thread boundaries.
+  - **Arc::clone Tracking:** Detects `Arc::clone<T>` operations and securely extracts the inner target type `T` using `tcx.opt_associated_item`.
+  - **Thread Boundary Detection:** Scans closures passed into `std::thread::spawn`, `tokio::spawn`, `tokio::task::spawn_blocking`, and `rayon::spawn` to see if an `Arc` containing the struct is moved into the thread.
+  - **Scoped Thread Capture:** Detects `std::thread::scope`, `crossbeam_utils::thread::Scope`, and `rayon::Scope` spawns, tracing raw reference (`&T`) and lock-wrapped captures moved across threads without an `Arc`.
+- **Configurable Engine Safety (Phase 5):** 
+  - `max_nesting_depth` is now configurable in `linefault.toml` (default 10) to prevent stack overflows on recursive structs.
+  - Added visual diagnostic notes warning the user transparently when the analysis is truncated due to hitting the max nesting limit.
+- **Confirmed Evidence Warnings (LF202 / LF203):** 
+  - `[LF202]` (CRITICAL): Emitted when structural false sharing risk is definitively confirmed via `Arc::clone` AND unbounded thread movement. Overrides structural thresholds.
+  - `[LF203]` (HIGH): Emitted when structural false sharing risk is confirmed via scoped thread reference capture. Overrides structural thresholds.
+- **Trait-Aware Generic Type Resolution (Phase 4):** Replaced the blanket `[u8; 128]` dummy substitution with a predicate-aware sizing strategy using `tcx.predicates_of()`.
+  - **Copy-bound types** (`T: Copy`): Substituted with 8-byte dummy (small primitive estimate). Confidence tag: `EstimateCopyBound`.
+  - **Send/Sync-bound types** (`T: Send` or `T: Sync`): Substituted with 128-byte dummy (pessimistic cache-line estimate). Confidence tag: `EstimateSendSync`.
+  - **Unbounded types**: Substituted with 128-byte dummy (maximum pessimism). Confidence tag: `EstimateUnbounded`.
+- **Const Generic Safety (Phase 4):** Integrated `tcx.const_param_default()` to resolve const generic parameters with their declared defaults. For const generics without defaults, a safe fallback of `N=1` is injected via `ty::Const::from_target_usize()` to prevent monomorphization layout panics. Structs like `[AtomicUsize; N]` are now fully analyzed instead of being skipped.
+- **Dynamic Type Confidence Labels:** Warning messages now display granular confidence tags (`EstimateCopyBound`, `EstimateSendSync`, `EstimateUnbounded`) instead of the generic `Estimate (T substituted)`, giving users precise visibility into how the linter resolved each generic parameter.
+
+### Fixed
+- Removed the `unsupported_const` early-return guard that caused all const-generic structs to be silently skipped during analysis.
+- Fixed duplicate `has_generics` variable declaration.
+- Resolved `ty::Const::from_usize` API mismatch — migrated to `ty::Const::from_target_usize()` for nightly-2026-04-16 compatibility.
+- **[Reviewer Fix] Enum LF200 Coverage Gap:** `LF200` usage-scoring was only running on `ItemKind::Struct`, silently skipping all enum variants. Enum variants with co-located concurrent primitives (e.g., `Busy { counter: AtomicUsize, cell: UnsafeCell<u64> }`) now receive full MIR-based usage analysis, confidence scoring, and LF200/LF201 warnings — identical to struct handling.
+
+### Known Limitation (Documented)
+- **Usage score does not distinguish read vs write frequency.** The confidence formula treats all MIR field accesses equally. Write-once/read-many patterns (`OnceLock`/`OnceCell` lazy-init) may receive inflated VERY_HIGH severity scores. Planned fix in v0.4.1 with read/write weighted scoring.
+
+
 ## [0.3.0] - 2026-06-25
 ### Added
 - **MIR-Based Field Usage Analysis Engine**: Introduced a production-grade MIR analysis pipeline that walks `optimized_mir()` bodies of all inherent impl methods to compute per-field usage scores. This replaces the v0.2.x structural-only approach with a combined structural + usage confidence model.

@@ -56,7 +56,7 @@ Rust's borrow checker guarantees thread **safety** (no data races), but it offer
 - **Dual-Dimension Confidence Tagging:** Clearly labels each warning with two distinct tags:
   - `[Type Confidence]`: Indicates if types were exactly matched (`High`) or generic parameters had to be mocked (`Estimate (T substituted)`).
   - `[Alignment]`: Checks if your struct itself has the required `#[repr(align(128))]`. If not, it warns that the internal padding guarantees are `Unconfirmed`.
-- **Safe Generic Substitution:** Gracefully handles generic structs by substituting generic arguments with `[u8; CACHE_LINE_SIZE]` during layout computation to prevent monomorphization panics while keeping offset estimates pessimistic and safe.
+- **Safe Generic Substitution:** Gracefully handles generic structs using trait-bound-aware resolution via `tcx.predicates_of()`. `T: Copy` types are substituted with 8-byte dummies, `T: Send/Sync` with 128-byte cache-line dummies, and unbounded types with pessimistic 128-byte dummies. Const generics (`N`) are resolved via `tcx.const_param_default()` with a safe `N=1` fallback to prevent monomorphization panics.
 
 ---
 
@@ -146,6 +146,23 @@ min_confidence = "MEDIUM"
 
 ---
 
+## 🕵️ Cross-Thread Data Flow Tracking (v0.4.0)
+
+LineFault v0.4.0 completes the engine with **cross-thread data flow analysis**, acting as a definitive multiplier for false sharing risk. While structural and usage analysis (v0.3.0) prove a struct is vulnerable and heavily used, v0.4.0 definitively proves that the struct is actually being shared across multiple thread cores.
+
+**New Warning Codes:**
+- **LF202 (Arc + Spawn - CRITICAL):** Fired when a struct with structural risk is definitively cloned via `Arc::clone<T>` and subsequently captured inside a thread boundary (`std::thread::spawn`, `tokio::spawn`, or `rayon::spawn`).
+- **LF203 (Scoped Spawn - HIGH):** Fired when a struct is captured by reference (`&T`) inside a scoped thread (`std::thread::scope`, `crossbeam::scope`), proving concurrent access without the need for an `Arc`.
+
+**How It Works:**
+LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal across all function bodies in your crate:
+1. It scans for calls to `Arc::clone` and extracts the target generic `T`.
+2. It scans for closures passed into thread-spawning APIs.
+3. It analyzes the closure's `upvar_tys()` to trace if the `Arc<T>` or a raw reference `&T` was moved across the thread boundary.
+4. If a struct matches both structural false-sharing conditions and cross-thread movement, the engine upgrades the confidence to CRITICAL/HIGH, bypassing all lower-bound usage thresholds.
+
+---
+
 ## 🛠️ Configuration & Advanced Linting
 
 To explicitly configure LineFault in your source code (e.g., to deny false sharing or enable the advanced `guarded_data` lint), you must register the tool. Add the following to your crate root (`lib.rs` or `main.rs`):
@@ -189,17 +206,18 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.3.0)
+## ⚠️ Known Limitations (v0.4.0)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
 1. **Intra-Crate Usage Only (v0.3.0):** LF200's usage scoring analyzes only `impl` methods defined in the *same crate* as the struct. Cross-crate and downstream access patterns are invisible. If your struct has no local `impl` methods, usage_score=0 and confidence relies entirely on structural analysis.
-2. **Generics Substitution Caveats:** To avoid monomorphization panics, generic parameters are substituted with `[u8; CACHE_LINE_SIZE]`. If your concurrent primitive depends on `T` (e.g., `Mutex<T>`), the computed offset is a pessimistic fallback.
+2. **Generics Substitution Strategy:** Generic type parameters are resolved using trait-bound-aware sizing (`Copy` → 8B, `Send/Sync` → 128B, unbounded → 128B). Const generics use declared defaults or fallback to `N=1`. While this prevents monomorphization panics and provides safe estimates, the computed offsets remain approximations — actual monomorphized layouts may differ.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
-4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis currently truncates at a nesting depth of 5. Deeply nested structures beyond this limit may silently report incomplete offsets.
+4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis truncates at a configurable nesting depth (default 10, configurable via `max_nesting_depth` in `linefault.toml`). When truncation occurs, a transparent diagnostic note is emitted.
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
 6. **Consuming Iterators (`IntoIter`):** May appear with structural confidence scores because they inherit the parent struct's concurrent field layout. However, `IntoIter` types take ownership via `into_iter()` and cannot be shared across threads — treat structural warnings on consuming iterators as informational only.
 7. **LF201 Silent by Default:** The `LF201` low-confidence lint is declared at `Allow` level. It will not appear in output unless explicitly enabled with `#![warn(linefault::linefault_lf201)]`. This is intentional — LF201 fires on structural risk with no usage evidence, which produces noise in most codebases.
+8. **Usage Score Does Not Distinguish Read vs Write Frequency:** The confidence scoring formula treats all field accesses equally — a field read 93 times via `.get()` receives the same weight as one written 93 times via `.store()`. This means write-once/read-many patterns (e.g., `OnceLock`/`OnceCell` lazy-init caches) may receive inflated VERY_HIGH confidence scores despite their negligible real-world contention window. When reviewing VERY_HIGH severity warnings on `OnceLock`/`OnceCell` fields, manually verify that the flagged fields are actually written frequently from multiple threads.
 
 ### 🧪 Feature Support Matrix
 
@@ -214,7 +232,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | Arrays           | ✅      |
 | repr(C)          | ✅      |
 | repr(align)      | ✅      |
-| Const generics   | 🚧     |
+| Const generics   | ✅      |
 | MIR Usage Scoring (LF200) | ✅ |
 | Iterator Chain Detection  | ✅ |
 | Loop Depth Weighting      | ✅ |
@@ -223,7 +241,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | Unions           | ❌     |
 
 **Status Notes & Future Work:**
-* 🚧 **Const Generics:** Currently skipped. `rustc` requires known constant values (e.g. `N`) to calculate memory layouts. Planned approaches include constant substitution during layout computation to bypass monomorphization panics and safely extract offsets.
+* ✅ **Const Generics (v0.4.0):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
 * ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout.
 * ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
 

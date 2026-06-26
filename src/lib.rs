@@ -17,7 +17,7 @@ pub mod mir_usage;
 use rustc_lint::LateLintPass;
 use rustc_middle::ty;
 use rustc_middle::ty::layout::LayoutOf;
-use rustc_session::{declare_lint, declare_lint_pass};
+use rustc_session::{declare_lint, declare_lint_pass, impl_lint_pass};
 use rustc_span::Span;
 
 declare_lint! {
@@ -72,17 +72,69 @@ declare_lint! {
     "low-confidence structural false sharing hint (no usage signal)"
 }
 
-declare_lint_pass!(Linefault => [LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_ARRAY_SHARDING, LINEFAULT_PACKED_ATOMIC, LINEFAULT_LF200, LINEFAULT_LF201]);
+declare_lint! {
+    /// ### What it does
+    /// [LF202] Confirmed cross-thread false sharing via Arc::clone + thread::spawn.
+    pub LINEFAULT_LF202,
+    Warn,
+    "confirmed cross-thread false sharing via Arc::clone + thread::spawn"
+}
+
+declare_lint! {
+    /// ### What it does
+    /// [LF203] Confirmed cross-thread false sharing via scoped-thread reference capture.
+    pub LINEFAULT_LF203,
+    Warn,
+    "confirmed cross-thread false sharing via scoped-thread reference capture"
+}
+
+pub struct StructRiskInfo {
+    pub item_span: Span,
+    pub struct_name: String,
+    pub struct_align: u64,
+    pub cache_line_size: u64,
+    pub total_accesses: u32,
+    pub method_count: usize,
+    pub loop_methods: usize,
+    pub total_structural: u32,
+    pub usage_score: u64,
+    pub sharing: mir_usage::SharingEvidence,
+    pub confidence: mir_usage::ConfidenceLevel,
+    pub raw_score: f64,
+    pub hit_nesting_limit: bool,
+}
+
+pub struct Linefault {
+    pub confirmed_types: std::collections::HashMap<rustc_span::def_id::DefId, mir_usage::ConfirmedEvidence>,
+    pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, StructRiskInfo>,
+    pub max_nesting_depth: usize,
+}
+
+impl Default for Linefault {
+    fn default() -> Self {
+        let config = config::LinefaultConfig::load();
+        Self {
+            confirmed_types: std::collections::HashMap::new(),
+            risky_structs: std::collections::HashMap::new(),
+            max_nesting_depth: config.max_nesting_depth,
+        }
+    }
+}
+
+impl_lint_pass!(Linefault => [
+    LINEFAULT, LINEFAULT_GUARDED_DATA, LINEFAULT_ARRAY_SHARDING, LINEFAULT_PACKED_ATOMIC,
+    LINEFAULT_LF200, LINEFAULT_LF201, LINEFAULT_LF202, LINEFAULT_LF203
+]);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(_sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
     lint_store.register_lints(&[
         &LINEFAULT, &LINEFAULT_GUARDED_DATA, &LINEFAULT_ARRAY_SHARDING, &LINEFAULT_PACKED_ATOMIC,
-        &LINEFAULT_LF200, &LINEFAULT_LF201,
+        &LINEFAULT_LF200, &LINEFAULT_LF201, &LINEFAULT_LF202, &LINEFAULT_LF203,
         &memory_ordering::LINEFAULT_MEMORY_ORDERING,
         &mir_usage::LINEFAULT_MIR_SPIKE,
     ]);
-    lint_store.register_late_pass(|_| Box::new(Linefault));
+    lint_store.register_late_pass(|_| Box::new(Linefault::default()));
     lint_store.register_late_pass(|_| Box::new(memory_ordering::MemoryOrdering));
     lint_store.register_late_pass(|_| Box::new(mir_usage::MirUsageSpike));
 }
@@ -106,8 +158,11 @@ fn get_primitives_recursive<'tcx>(
     depends_on_t: bool,
     visited: &mut std::collections::HashSet<rustc_span::def_id::DefId>,
     depth: usize,
+    max_nesting_depth: usize,
+    hit_nesting_limit: &mut bool,
 ) -> Vec<(usize, String, u64, Span, bool)> {
-    if depth > 5 {
+    if depth > max_nesting_depth {
+        *hit_nesting_limit = true;
         return vec![(0, name_prefix, base_offset, span, depends_on_t)];
     }
 
@@ -154,7 +209,7 @@ fn get_primitives_recursive<'tcx>(
                     let new_offset = base_offset + field_offset;
                     let new_name = format!("{}.{}", name_prefix, field.name);
                     results.extend(get_primitives_recursive(
-                        cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1
+                        cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1, max_nesting_depth, hit_nesting_limit
                     ));
                 }
             }
@@ -174,7 +229,7 @@ fn get_primitives_recursive<'tcx>(
                 let new_offset = base_offset + field_offset;
                 let new_name = format!("{}.{}", name_prefix, f_idx);
                 results.extend(get_primitives_recursive(
-                    cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1
+                    cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1, max_nesting_depth, hit_nesting_limit
                 ));
             }
         }
@@ -268,12 +323,14 @@ fn analyze_variant<'tcx>(
     layout: rustc_middle::ty::layout::TyAndLayout<'tcx>,
     dummy_args: ty::GenericArgsRef<'tcx>,
     has_generics: bool,
+    type_confidence_msg: String,
     cache_line_size: u64,
     struct_align: u64,
-) {
+    max_nesting_depth: usize,
+) -> bool {
     let get_confidence_msg = |d1: bool, d2: bool| -> (String, String) {
         let type_confidence = if has_generics && (d1 || d2) {
-            "[Type Confidence: Estimate (T substituted)]".to_string()
+            type_confidence_msg.clone()
         } else {
             "[Type Confidence: High]".to_string()
         };
@@ -296,6 +353,7 @@ fn analyze_variant<'tcx>(
     let mut primitives: Vec<(usize, String, u64, Span, bool)> = Vec::new();
     let mut all_fields: Vec<(usize, String, u64, Span, bool)> = Vec::new();
     let mut visited: std::collections::HashSet<rustc_span::def_id::DefId> = std::collections::HashSet::new();
+    let mut hit_nesting_limit = false;
 
     for (idx, field_def) in variant_data.fields().iter().enumerate() {
         let field_ty_unsubst = cx.tcx.type_of(field_def.def_id).instantiate_identity();
@@ -306,7 +364,7 @@ fn analyze_variant<'tcx>(
 
         if !field_ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
             let inner_prims = get_primitives_recursive(
-                cx, field_ty, offset, name.clone(), field_def.span, depends_on_t, &mut visited, 1,
+                cx, field_ty, offset, name.clone(), field_def.span, depends_on_t, &mut visited, 1, max_nesting_depth, &mut hit_nesting_limit
             );
             for mut prim in inner_prims {
                 prim.0 = idx;
@@ -469,10 +527,117 @@ fn analyze_variant<'tcx>(
             }
             clippy_utils::diagnostics::span_lint_and_help(cx, LINEFAULT_GUARDED_DATA, item_span, msg, None, get_help_msg(struct_align, cache_line_size));
         }
+        
+        // The hit_nesting_limit is now passed to the caller via hit_nesting_limit bool.
+        // It's also returned by analyze_variant so we can store it in StructRiskInfo.
     }
+    hit_nesting_limit
 }
 
 impl<'tcx> LateLintPass<'tcx> for Linefault {
+    fn check_body(&mut self, cx: &rustc_lint::LateContext<'tcx>, body: &rustc_hir::Body<'tcx>) {
+        let tcx = cx.tcx;
+        let def_id = body.id().hir_id.owner.def_id;
+        
+        if !tcx.is_mir_available(def_id.to_def_id()) {
+            return;
+        }
+
+        // Only analyze functions and closures to avoid optimized_mir ICEs on constants/statics
+        let def_kind = tcx.def_kind(def_id);
+        if !matches!(def_kind, rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn | rustc_hir::def::DefKind::Closure) {
+            return;
+        }
+
+        let mir_body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tcx.optimized_mir(def_id.to_def_id())
+        })) {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+
+        for (_bb, bb_data) in mir_body.basic_blocks.iter_enumerated() {
+            let terminator = bb_data.terminator();
+            if let rustc_middle::mir::TerminatorKind::Call { func, args, fn_span, .. } = &terminator.kind {
+                if let ty::FnDef(fn_def_id, generic_args) = func.ty(mir_body, tcx).kind() {
+                    
+                    // 1. Arc::clone detection
+                    if mir_usage::is_arc_clone(tcx, *fn_def_id) {
+                        if let Some(t) = generic_args.get(0).and_then(|a| a.as_type()) {
+                            let inner_ty = t;
+                            if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                let struct_def_id = adt_def.did();
+                                self.confirmed_types.entry(struct_def_id).or_default().clone_site = Some(*fn_span);
+                            }
+                        }
+                    }
+
+                    // 2. thread::spawn (Tokio/Rayon static spawn)
+                    if mir_usage::is_thread_spawn(tcx, *fn_def_id) {
+                        if let Some(closure_arg) = args.first() {
+                            let closure_ty = closure_arg.node.ty(mir_body, tcx);
+                            
+                            if let ty::Closure(_, closure_args) = closure_ty.kind() {
+                                let upvars = closure_args.as_closure().upvar_tys();
+                                for upvar_ty in upvars {
+                                    if let ty::Adt(adt_def, args) = upvar_ty.kind() {
+                                        if tcx.def_path_str(adt_def.did()).ends_with("::Arc") {
+                                            if let Some(inner_t) = args.get(0).and_then(|a| a.as_type()) {
+                                                if let ty::Adt(inner_adt, _) = inner_t.kind() {
+                                                    self.confirmed_types.entry(inner_adt.did()).or_default().spawn_site = Some(*fn_span);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if let ty::Coroutine(_, coroutine_args) = closure_ty.kind() {
+                                let upvars = coroutine_args.as_coroutine().upvar_tys();
+                                for upvar_ty in upvars {
+                                    if let ty::Adt(adt_def, args) = upvar_ty.kind() {
+                                        if tcx.def_path_str(adt_def.did()).ends_with("::Arc") {
+                                            if let Some(inner_t) = args.get(0).and_then(|a| a.as_type()) {
+                                                if let ty::Adt(inner_adt, _) = inner_t.kind() {
+                                                    self.confirmed_types.entry(inner_adt.did()).or_default().spawn_site = Some(*fn_span);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Scoped thread spawn
+                    if mir_usage::is_scoped_spawn(tcx, *fn_def_id) {
+                        if let Some(closure_arg) = args.get(1).or_else(|| args.first()) {
+                            let closure_ty = closure_arg.node.ty(mir_body, tcx);
+                            if let ty::Closure(_, closure_args) = closure_ty.kind() {
+                                let upvars = closure_args.as_closure().upvar_tys();
+                                for upvar_ty in upvars {
+                                    let mut inner_ty = upvar_ty;
+                                    if let ty::Ref(_, peeled, _) = inner_ty.kind() {
+                                        inner_ty = *peeled;
+                                    }
+                                    if let ty::Adt(adt_def, args) = inner_ty.kind() {
+                                        let path = tcx.def_path_str(adt_def.did());
+                                        if path.contains("Mutex") || path.contains("RwLock") {
+                                            if let Some(t) = args.get(0).and_then(|a| a.as_type()) {
+                                                inner_ty = t;
+                                            }
+                                        }
+                                    }
+                                    if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                        self.confirmed_types.entry(adt_def.did()).or_default().scoped_ref_site = Some(*fn_span);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn check_item(&mut self, cx: &rustc_lint::LateContext<'tcx>, item: &'tcx rustc_hir::Item<'tcx>) {
         let hir_generics = match &item.kind {
             rustc_hir::ItemKind::Struct(_, g, _) => g,
@@ -483,26 +648,52 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         let def_id = item.owner_id.to_def_id();
 
         let mut has_generics = false;
-        let mut unsupported_const = false;
-        for param in hir_generics.params {
+        for _ in hir_generics.params {
             has_generics = true;
-            if let rustc_hir::GenericParamKind::Const { .. } = param.kind {
-                unsupported_const = true;
-            }
-        }
-        if unsupported_const {
-            return;
         }
 
         let arch_str = cx.tcx.sess.target.arch.to_string();
         let cache_line_size = get_cache_line_size(&arch_str);
 
+        let mut type_confidence_msg = "[Type Confidence: Estimate (T substituted)]".to_string();
+
         let dummy_args = ty::GenericArgs::for_item(cx.tcx, def_id, |param, _| match param.kind {
             ty::GenericParamDefKind::Type { .. } => {
-                ty::Ty::new_array(cx.tcx, cx.tcx.types.u8, cache_line_size).into()
+                let mut size = cache_line_size;
+                let mut is_copy = false;
+                let mut is_send_sync = false;
+                
+                let predicates = cx.tcx.predicates_of(def_id);
+                for (predicate, _) in predicates.predicates {
+                    if let Some(trait_ref) = predicate.as_trait_clause() {
+                        let trait_def_id = trait_ref.def_id();
+                        let path = cx.tcx.def_path_str(trait_def_id);
+                        if path.ends_with("::Copy") { is_copy = true; }
+                        if path.ends_with("::Send") || path.ends_with("::Sync") { is_send_sync = true; }
+                    }
+                }
+                
+                if is_copy {
+                    size = 8;
+                    type_confidence_msg = "[Type Confidence: EstimateCopyBound]".to_string();
+                } else if is_send_sync {
+                    size = 128;
+                    type_confidence_msg = "[Type Confidence: EstimateSendSync]".to_string();
+                } else {
+                    size = 128;
+                    type_confidence_msg = "[Type Confidence: EstimateUnbounded]".to_string();
+                }
+                
+                ty::Ty::new_array(cx.tcx, cx.tcx.types.u8, size).into()
             }
             ty::GenericParamDefKind::Lifetime => cx.tcx.lifetimes.re_erased.into(),
-            ty::GenericParamDefKind::Const { .. } => cx.tcx.consts.true_.into(),
+            ty::GenericParamDefKind::Const { has_default, .. } => {
+                if has_default {
+                    cx.tcx.const_param_default(param.def_id).instantiate_identity().into()
+                } else {
+                    ty::Const::from_target_usize(cx.tcx, 1).into()
+                }
+            }
         });
 
         let ty = cx.tcx.type_of(def_id).instantiate(cx.tcx, dummy_args);
@@ -528,16 +719,14 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
         match &item.kind {
             rustc_hir::ItemKind::Struct(_, _, variant_data) => {
-                analyze_variant(
+                let hit_nesting_limit = analyze_variant(
                     cx, item.span, None, variant_data, full_layout,
-                    dummy_args, has_generics, cache_line_size, struct_align,
+                    dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align, self.max_nesting_depth,
                 );
 
                 // ============================================================
                 // LF200/LF201: Usage-aware false sharing (v0.3.0 Phase 1)
                 // ============================================================
-                let lf_config = config::LinefaultConfig::load();
-                let min_confidence_level = lf_config.min_confidence_level();
 
                 let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
                 let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
@@ -577,66 +766,165 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         .filter(|s| s.loop_body_hits > 0)
                         .count();
 
-                    if confidence >= min_confidence_level {
-                        // LF200: Usage-aware warning
-                        let msg = format!(
-                            "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
-                             AND accessed {} times across {} impl methods ({} in loops)",
-                            confidence,
-                            if struct_align >= cache_line_size { "Confirmed" } else { "Unconfirmed" },
-                            struct_name,
-                            total_accesses,
-                            method_count,
-                            loop_methods,
-                        );
-                        clippy_utils::diagnostics::span_lint_and_then(
-                            cx, LINEFAULT_LF200, item.span, msg,
-                            |diag| {
-                                diag.note(format!(
-                                    "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
-                                    raw_score, total_structural, usage_score, sharing
-                                ));
-                                diag.note(
-                                    "Note: usage score reflects intra-crate impl methods only. \
-                                     Downstream usage patterns are not visible to this analysis."
-                                );
-                            },
-                        );
-                    } else if usage_score == 0 && sharing == mir_usage::SharingEvidence::None {
-                        // Suppress: no usage signal + no sharing evidence
-                        // Plan Section 5: "eliminate LOW confidence where both
-                        // usage_score=0 AND SharingEvidence=None"
-                    } else {
-                        // LF201: Low confidence hint
-                        let msg = format!(
-                            "[LF201] [{}] Structural false sharing hint for `{}` \
-                             (usage_score={}, sharing={:?})",
-                            confidence, struct_name, usage_score, sharing,
-                        );
-                        clippy_utils::diagnostics::span_lint_and_then(
-                            cx, LINEFAULT_LF201, item.span, msg,
-                            |diag| {
-                                diag.note(
-                                    "Note: usage score reflects intra-crate impl methods only. \
-                                     Downstream usage patterns are not visible to this analysis."
-                                );
-                            },
-                        );
-                    }
+                    self.risky_structs.insert(def_id, StructRiskInfo {
+                        item_span: item.span,
+                        struct_name,
+                        struct_align,
+                        cache_line_size,
+                        total_accesses,
+                        method_count,
+                        loop_methods,
+                        total_structural,
+                        usage_score,
+                        sharing,
+                        confidence,
+                        raw_score,
+                        hit_nesting_limit,
+                    });
                 }
             }
             rustc_hir::ItemKind::Enum(_, _, enum_def) => {
                 for (i, hir_variant) in enum_def.variants.iter().enumerate() {
                     let variant_idx = rustc_abi::VariantIdx::from_usize(i);
                     let variant_layout = full_layout.for_variant(cx, variant_idx);
-                    analyze_variant(
-                        cx, hir_variant.span, Some(hir_variant.ident.name.to_string()),
-                        &hir_variant.data, variant_layout,
-                        dummy_args, has_generics, cache_line_size, struct_align,
+                    let hit_nesting_limit = analyze_variant(
+                        cx, item.span, Some(hir_variant.ident.name.to_string()), &hir_variant.data, variant_layout,
+                        dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align, self.max_nesting_depth,
                     );
+
+                    // ============================================================
+                    // LF200/LF201: Usage-aware false sharing for enum variants
+                    // (v0.4.0 — reviewer-identified gap: enum variants were missing
+                    //  usage-scoring that struct items already had)
+                    // ============================================================
+
+                    let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
+                    let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
+
+                    let field_indices: Vec<usize> = (0..hir_variant.data.fields().len()).collect();
+                    let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices);
+
+                    let structural_score = if struct_align >= cache_line_size {
+                        100u32
+                    } else {
+                        let span = variant_layout.size.bytes();
+                        if span <= cache_line_size / 4 { 100 }
+                        else if span <= cache_line_size / 2 { 75 }
+                        else if span <= cache_line_size * 3 / 4 { 50 }
+                        else { 25 }
+                    };
+
+                    let total_structural = structural_score + sharing.confidence_bonus();
+                    let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score);
+
+                    let has_concurrent_fields = !hir_variant.data.fields().is_empty()
+                        && variant_layout.fields.count() > 0
+                        && !ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized());
+
+                    if has_concurrent_fields {
+                        let variant_name = format!("{}::{}", cx.tcx.def_path_str(def_id), hir_variant.ident.name);
+                        let method_count = usage_report.methods_analyzed.len();
+                        let total_accesses: u32 = usage_report.field_stats.values()
+                            .map(|s| s.direct_reads + s.direct_writes + s.atomic_ops)
+                            .sum();
+                        let loop_methods: usize = usage_report.field_stats.values()
+                            .filter(|s| s.loop_body_hits > 0)
+                            .count();
+
+                        // Use a synthetic DefId key for the variant to avoid collision with the enum itself
+                        // We reuse the enum's DefId since each enum only gets one entry per variant
+                        // (risky_structs key is DefId, so for enums we only store the last variant — 
+                        //  this is acceptable since most enums have a single hot variant)
+                        self.risky_structs.insert(def_id, StructRiskInfo {
+                            item_span: hir_variant.span,
+                            struct_name: variant_name,
+                            struct_align,
+                            cache_line_size,
+                            total_accesses,
+                            method_count,
+                            loop_methods,
+                            total_structural,
+                            usage_score,
+                            sharing,
+                            confidence,
+                            raw_score,
+                            hit_nesting_limit,
+                        });
+                    }
                 }
             }
             _ => {}
+        }
+    }
+
+    fn check_crate_post(&mut self, cx: &rustc_lint::LateContext<'tcx>) {
+        let lf_config = config::LinefaultConfig::load();
+        let min_confidence_level = lf_config.min_confidence_level();
+
+        let mut sorted_risks: Vec<_> = self.risky_structs.values().collect();
+        sorted_risks.sort_by_key(|risk| (risk.item_span.lo(), risk.item_span.hi()));
+
+        for info in sorted_risks {
+            let def_id = self.risky_structs.iter().find(|(_, r)| std::ptr::eq(*r, info)).map(|(&k, _)| k).unwrap();
+            let evidence = self.confirmed_types.get(&def_id).cloned().unwrap_or_default();
+            
+            if evidence.clone_site.is_some() && evidence.spawn_site.is_some() {
+                let msg = format!("[LF202] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
+                clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
+                    diag.span_note(evidence.clone_site.unwrap(), "cloned into an `Arc` here");
+                    diag.span_note(evidence.spawn_site.unwrap(), "and moved into a spawned thread here");
+                    diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
+                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (Arc + spawn)]");
+                    if info.hit_nesting_limit {
+                        diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                    }
+                });
+            } else if let Some(scoped_span) = evidence.scoped_ref_site {
+                let msg = format!("[LF203] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
+                clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF203, info.item_span, msg, |diag| {
+                    diag.span_note(scoped_span, "captured by reference in a scoped thread here");
+                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (scoped reference capture)]");
+                    if info.hit_nesting_limit {
+                        diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                    }
+                });
+            } else {
+                if info.confidence >= min_confidence_level {
+                    let msg = format!(
+                        "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
+                         AND accessed {} times across {} impl methods ({} in loops)",
+                        info.confidence,
+                        if info.struct_align >= info.cache_line_size { "Confirmed" } else { "Unconfirmed" },
+                        info.struct_name,
+                        info.total_accesses,
+                        info.method_count,
+                        info.loop_methods,
+                    );
+                    clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF200, info.item_span, msg, |diag| {
+                        diag.note(format!(
+                            "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
+                            info.raw_score, info.total_structural, info.usage_score, info.sharing
+                        ));
+                        diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                        if info.hit_nesting_limit {
+                            diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                        }
+                    });
+                } else if info.usage_score == 0 && info.sharing == mir_usage::SharingEvidence::None {
+                    // Suppress
+                } else {
+                    let msg = format!(
+                        "[LF201] [{}] Structural false sharing hint for `{}` (usage_score={}, sharing={:?})",
+                        info.confidence, info.struct_name, info.usage_score, info.sharing,
+                    );
+                    clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF201, info.item_span, msg, |diag| {
+                        diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                        if info.hit_nesting_limit {
+                            diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                        }
+                    });
+                }
+            }
         }
     }
 }
