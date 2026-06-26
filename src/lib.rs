@@ -102,6 +102,7 @@ pub struct StructRiskInfo {
     pub confidence: mir_usage::ConfidenceLevel,
     pub raw_score: f64,
     pub hit_nesting_limit: bool,
+    pub has_init_once: bool,
 }
 
 pub struct Linefault {
@@ -731,9 +732,16 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
                 let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
 
+                // Phase 2 (v0.4.1): Classify each field's concurrency type
+                let mut field_classes = std::collections::HashMap::new();
+                for (idx, field_def) in variant_data.fields().iter().enumerate() {
+                    let field_ty = cx.tcx.type_of(field_def.def_id).instantiate(cx.tcx, dummy_args);
+                    field_classes.insert(idx, mir_usage::classify_field_type(cx.tcx, field_ty));
+                }
+
                 // Collect field indices that are concurrent primitives
                 let field_indices: Vec<usize> = (0..variant_data.fields().len()).collect();
-                let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices);
+                let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
 
                 // Structural score: overlap percentage heuristic
                 // Based on plan: Overlap > 75% = 100, > 50% = 75, > 25% = 50, any = 25
@@ -750,7 +758,8 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 };
 
                 let total_structural = structural_score + sharing.confidence_bonus();
-                let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score);
+                let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
+                let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
 
                 // Only emit LF200/LF201 if there are co-located concurrent fields
                 let has_concurrent_fields = !variant_data.fields().is_empty()
@@ -760,7 +769,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     let struct_name = cx.tcx.def_path_str(def_id);
                     let method_count = usage_report.methods_analyzed.len();
                     let total_accesses: u32 = usage_report.field_stats.values()
-                        .map(|s| s.direct_reads + s.direct_writes + s.atomic_ops)
+                        .map(|s| s.direct_reads + s.direct_writes)
                         .sum();
                     let loop_methods: usize = usage_report.field_stats.values()
                         .filter(|s| s.loop_body_hits > 0)
@@ -780,6 +789,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         confidence,
                         raw_score,
                         hit_nesting_limit,
+                        has_init_once,
                     });
                 }
             }
@@ -801,8 +811,15 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
                     let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
 
+                    // Phase 2 (v0.4.1): Classify each field's concurrency type
+                    let mut field_classes = std::collections::HashMap::new();
+                    for (idx, field_def) in hir_variant.data.fields().iter().enumerate() {
+                        let field_ty = cx.tcx.type_of(field_def.def_id).instantiate(cx.tcx, dummy_args);
+                        field_classes.insert(idx, mir_usage::classify_field_type(cx.tcx, field_ty));
+                    }
+
                     let field_indices: Vec<usize> = (0..hir_variant.data.fields().len()).collect();
-                    let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices);
+                    let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
 
                     let structural_score = if struct_align >= cache_line_size {
                         100u32
@@ -815,7 +832,8 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     };
 
                     let total_structural = structural_score + sharing.confidence_bonus();
-                    let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score);
+                    let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
+                    let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
 
                     let has_concurrent_fields = !hir_variant.data.fields().is_empty()
                         && variant_layout.fields.count() > 0
@@ -825,7 +843,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         let variant_name = format!("{}::{}", cx.tcx.def_path_str(def_id), hir_variant.ident.name);
                         let method_count = usage_report.methods_analyzed.len();
                         let total_accesses: u32 = usage_report.field_stats.values()
-                            .map(|s| s.direct_reads + s.direct_writes + s.atomic_ops)
+                            .map(|s| s.direct_reads + s.direct_writes)
                             .sum();
                         let loop_methods: usize = usage_report.field_stats.values()
                             .filter(|s| s.loop_body_hits > 0)
@@ -849,6 +867,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             confidence,
                             raw_score,
                             hit_nesting_limit,
+                            has_init_once,
                         });
                     }
                 }
@@ -906,6 +925,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             info.raw_score, info.total_structural, info.usage_score, info.sharing
                         ));
                         diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
+                        if info.has_init_once {
+                            diag.note("Field is OnceLock — write-once/read-many pattern; real contention window is minimal.");
+                        }
                         if info.hit_nesting_limit {
                             diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
                         }

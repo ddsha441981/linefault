@@ -110,7 +110,7 @@ LineFault v0.3.0 introduces **MIR-based field usage scoring** — moving beyond 
 1. **MIR Body Analysis:** Walks `optimized_mir()` of every inherent impl method to track per-field reads, writes, and atomic operations.
 2. **Loop Detection:** Uses CFG dominator-tree back-edge analysis to identify fields accessed inside loops (weighted 10x per nesting depth).
 3. **Iterator Chain Detection:** Recognizes `.iter().map().filter()` patterns in MIR as virtual loops, scoring them identically to explicit `for` loops.
-4. **Confidence Formula:** `raw = structural_score + log₁₀(max(usage_score, 1) + 1) × 25`, normalized to `LOW/MEDIUM/HIGH/VERY_HIGH` thresholds.
+4. **Confidence Formula:** `raw = (structural_score + log₁₀(max(usage_score, 1) + 1) × 25) * [0.5 if InitOnceSync else 1.0]`, normalized to `LOW/MEDIUM/HIGH/VERY_HIGH` thresholds.
 5. **Sharing Evidence:** Checks if the type has concurrent primitives (`!is_freeze`) to determine thread-sharing likelihood.
 
 **Example Output:**
@@ -206,7 +206,7 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.0)
+## ⚠️ Known Limitations (v0.4.1)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
@@ -217,7 +217,6 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
 6. **Consuming Iterators (`IntoIter`):** May appear with structural confidence scores because they inherit the parent struct's concurrent field layout. However, `IntoIter` types take ownership via `into_iter()` and cannot be shared across threads — treat structural warnings on consuming iterators as informational only.
 7. **LF201 Silent by Default:** The `LF201` low-confidence lint is declared at `Allow` level. It will not appear in output unless explicitly enabled with `#![warn(linefault::linefault_lf201)]`. This is intentional — LF201 fires on structural risk with no usage evidence, which produces noise in most codebases.
-8. **Usage Score Does Not Distinguish Read vs Write Frequency:** The confidence scoring formula treats all field accesses equally — a field read 93 times via `.get()` receives the same weight as one written 93 times via `.store()`. This means write-once/read-many patterns (e.g., `OnceLock`/`OnceCell` lazy-init caches) may receive inflated VERY_HIGH confidence scores despite their negligible real-world contention window. When reviewing VERY_HIGH severity warnings on `OnceLock`/`OnceCell` fields, manually verify that the flagged fields are actually written frequently from multiple threads.
 
 ### 🧪 Feature Support Matrix
 

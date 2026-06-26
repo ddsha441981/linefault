@@ -73,6 +73,133 @@ impl std::fmt::Display for ConfidenceLevel {
     }
 }
 
+/// Concurrency classification for struct fields (v0.4.1).
+/// Determines how a field's type affects false-sharing scoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConcurrencyClass {
+    /// Standard concurrent type. Weight = 1.0 (no discount).
+    Normal,
+    /// Types like Cell, RefCell, Rc, std::cell::OnceCell that are !Sync.
+    /// Weight = 0 (completely excluded from scoring).
+    NeverShareable,
+    /// Types like OnceLock, LazyLock that are write-once/read-many.
+    /// Weight = 0.5 (discounted, as contention window is minimal).
+    InitOnceSync,
+}
+
+impl ConcurrencyClass {
+    /// Returns the scoring discount multiplier for this class.
+    pub fn discount(&self) -> f64 {
+        match self {
+            Self::NeverShareable => 0.0,
+            Self::InitOnceSync => 1.0, // Discount is applied globally in compute_confidence
+            Self::Normal => 1.0,
+        }
+    }
+}
+
+/// Classify a field's type into a ConcurrencyClass using exact path matching.
+///
+/// Distinguishes `std::cell::OnceCell` (!Sync, NeverShareable) from
+/// `std::sync::OnceLock` (Sync, InitOnceSync) — substring matching would
+/// conflate these two very different types.
+pub fn classify_field_type<'tcx>(tcx: TyCtxt<'tcx>, field_ty: ty::Ty<'tcx>) -> ConcurrencyClass {
+    let mut visited = std::collections::HashSet::new();
+    classify_field_type_inner(tcx, field_ty, &mut visited)
+}
+
+fn classify_field_type_inner<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    field_ty: ty::Ty<'tcx>,
+    visited: &mut std::collections::HashSet<rustc_span::def_id::DefId>,
+) -> ConcurrencyClass {
+    if let ty::Adt(adt_def, args) = field_ty.kind() {
+        let def_id = adt_def.did();
+        let path = tcx.def_path_str(def_id);
+        
+        // NeverShareable: !Sync types that should never be flagged
+        if matches!(path.as_str(),
+            "core::cell::Cell" | "std::cell::Cell"
+            | "core::cell::RefCell" | "std::cell::RefCell"
+            | "alloc::rc::Rc" | "std::rc::Rc"
+            | "core::cell::OnceCell" | "std::cell::OnceCell"
+        ) {
+            return ConcurrencyClass::NeverShareable;
+        }
+        
+        // InitOnceSync: Sync types with write-once/read-many semantics
+        if matches!(path.as_str(),
+            "std::sync::OnceLock" | "core::sync::OnceLock"
+            | "std::sync::LazyLock" | "core::sync::LazyLock"
+            | "once_cell::sync::OnceCell"
+            | "once_cell::sync::Lazy"
+        ) {
+            return ConcurrencyClass::InitOnceSync;
+        }
+
+        if !visited.insert(def_id) {
+            return ConcurrencyClass::Normal;
+        }
+
+        // Recursively check fields of the struct/enum
+        let mut has_init_once = false;
+        let mut has_normal = false;
+        
+        for field in adt_def.all_fields() {
+            let inner_ty = field.ty(tcx, args);
+            if !inner_ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
+                let inner_class = classify_field_type_inner(tcx, inner_ty, visited);
+                match inner_class {
+                    ConcurrencyClass::NeverShareable => return ConcurrencyClass::NeverShareable,
+                    ConcurrencyClass::InitOnceSync => has_init_once = true,
+                    ConcurrencyClass::Normal => has_normal = true,
+                }
+            }
+        }
+        
+        visited.remove(&def_id);
+        
+        if has_normal {
+            return ConcurrencyClass::Normal;
+        } else if has_init_once {
+            return ConcurrencyClass::InitOnceSync;
+        }
+    } else if let ty::Array(elem_ty, _) | ty::Slice(elem_ty) = field_ty.kind() {
+        if !elem_ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
+            return classify_field_type_inner(tcx, *elem_ty, visited);
+        }
+    } else if let ty::Tuple(tys) = field_ty.kind() {
+        let mut has_init_once = false;
+        let mut has_normal = false;
+        for inner_ty in tys.iter() {
+            if !inner_ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
+                let inner_class = classify_field_type_inner(tcx, inner_ty, visited);
+                match inner_class {
+                    ConcurrencyClass::NeverShareable => return ConcurrencyClass::NeverShareable,
+                    ConcurrencyClass::InitOnceSync => has_init_once = true,
+                    ConcurrencyClass::Normal => has_normal = true,
+                }
+            }
+        }
+        if has_normal {
+            return ConcurrencyClass::Normal;
+        } else if has_init_once {
+            return ConcurrencyClass::InitOnceSync;
+        }
+    }
+    
+    ConcurrencyClass::Normal
+}
+
+/// Classification of atomic operations for read/write weighting (v0.4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicOpKind {
+    /// Atomic load — classified as a read
+    Read,
+    /// Atomic store, fetch_add, compare_exchange, etc. — classified as a write
+    Write,
+}
+
 /// Loop weight base from corrected plan (Section 4):
 /// depth 1 = 10, depth 2 = 100, depth 3 = 1000, capped at depth 4 = 10000
 const LOOP_BASE_WEIGHT: u32 = 10;
@@ -397,17 +524,20 @@ fn analyze_mir_body_for_struct<'tcx>(
                 if loop_depth >= 2 { stats.nested_loop_hits += 1; }
             }
 
-            // Atomic method call detection
-            if is_atomic_method_call(tcx, func) {
+            // Atomic method call detection — classify into reads vs writes (v0.4.1)
+            if let Some(atomic_kind) = classify_atomic_call(tcx, func) {
                 if let Some(first_arg) = args.first() {
                     if let mir::Operand::Move(place) | mir::Operand::Copy(place) = &first_arg.node {
-                        // Try direct field access first
                         let field_idx = extract_struct_field_access(body, place, target_def_id)
-                            // Then try ref_to_field map (for temporaries like &(*_1).0)
                             .or_else(|| ref_to_field.get(&place.local).copied());
                         if let Some(field_idx) = field_idx {
                             let stats = field_stats.entry(field_idx).or_default();
-                            stats.atomic_ops += 1;
+                            // Classify atomic ops into reads/writes for proper weighting
+                            match atomic_kind {
+                                AtomicOpKind::Read => stats.direct_reads += 1,
+                                AtomicOpKind::Write => stats.direct_writes += 1,
+                            }
+                            stats.atomic_ops += 1; // Keep for diagnostic display
                             if loop_depth >= 1 { stats.loop_body_hits += 1; }
                             if loop_depth >= 2 { stats.nested_loop_hits += 1; }
                         }
@@ -476,26 +606,34 @@ fn extract_struct_field_access<'tcx>(
     last_field_on_target
 }
 
-/// Check if a MIR function operand is a call to an atomic method.
-fn is_atomic_method_call<'tcx>(
+/// Classify a MIR function operand as an atomic read, write, or non-atomic.
+/// Replaces the old is_atomic_method_call() to enable proper read/write weighting.
+fn classify_atomic_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     func: &mir::Operand<'tcx>,
-) -> bool {
+) -> Option<AtomicOpKind> {
     if let mir::Operand::Constant(constant) = func {
         if let ty::FnDef(def_id, _) = constant.const_.ty().kind() {
             let path = tcx.def_path_str(*def_id);
-            return path.contains("fetch_add")
+            // Atomic reads
+            if path.contains("::load") {
+                return Some(AtomicOpKind::Read);
+            }
+            // Atomic writes (stores and read-modify-write operations)
+            if path.contains("fetch_add")
                 || path.contains("fetch_sub")
                 || path.contains("fetch_or")
                 || path.contains("fetch_and")
                 || path.contains("fetch_xor")
                 || path.contains("::store")
-                || path.contains("::load")
                 || path.contains("::swap")
-                || path.contains("compare_exchange");
+                || path.contains("compare_exchange")
+            {
+                return Some(AtomicOpKind::Write);
+            }
         }
     }
-    false
+    None
 }
 
 /// Check if a MIR function call is an iterator method (Iterator::next,
@@ -655,22 +793,32 @@ pub fn analyze_struct_usage<'tcx>(
 // ============================================================================
 
 /// Compute per-field usage score from FieldUsageStats.
-/// Formula from corrected plan:
-///   field_score = (reads + writes) * 1 + atomic_ops * 2
-///               + loop_body_hits * LOOP_BASE_WEIGHT + in_inline_always * 2
-pub fn compute_field_score(stats: &FieldUsageStats) -> u64 {
-    let base = (stats.direct_reads + stats.direct_writes) as u64
-        + stats.atomic_ops as u64 * 2
-        + stats.in_inline_always as u64 * 2;
+///
+/// v0.4.1 formula (read/write calibration):
+///   base = reads * 0.1 + writes * 1.0 + in_inline_always * 2.0
+///   field_score = base * loop_factor * class_discount
+///
+/// Reads are discounted (0.1x) because on x86 TSO, reads keep cache lines
+/// in Shared state (no invalidation). Writes are the primary false-sharing
+/// driver (1.0x) as they invalidate the line across all cores.
+///
+/// Atomic ops are no longer a separate bucket — they are pre-classified
+/// into reads (load) or writes (store/fetch_add/etc.) during MIR analysis.
+pub fn compute_field_score(stats: &FieldUsageStats, class: ConcurrencyClass) -> u64 {
+    let base = (stats.direct_reads as f64 * 0.1)
+        + (stats.direct_writes as f64 * 1.0)
+        + (stats.in_inline_always as f64 * 2.0);
     // Apply loop weight: depth 1 = *10, depth 2 = *100
     let loop_factor = if stats.nested_loop_hits > 0 {
-        (LOOP_BASE_WEIGHT as u64).pow(2).min(10000)
+        (LOOP_BASE_WEIGHT as u64).pow(2).min(10000) as f64
     } else if stats.loop_body_hits > 0 {
-        LOOP_BASE_WEIGHT as u64
+        LOOP_BASE_WEIGHT as f64
     } else {
-        1
+        1.0
     };
-    base * loop_factor
+    // Apply ConcurrencyClass discount (NeverShareable=0, InitOnceSync=0.5, Normal=1.0)
+    let discount = class.discount();
+    (base * loop_factor * discount) as u64
 }
 
 /// Compute combined confidence level from structural + usage scores.
@@ -679,25 +827,17 @@ pub fn compute_field_score(stats: &FieldUsageStats) -> u64 {
 ///   (Note: +1 inside log10 to fix edge case where usage_score=1 equals 0)
 /// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
 ///
-/// IMPORTANT: When usage_score=0 (no field accesses detected), confidence
-/// is capped at MEDIUM regardless of structural score. This prevents
-/// structs with no impl methods (e.g. crossbeam's Slot, Position) from
-/// receiving VERY_HIGH confidence based on layout alone.
-/// Reviewer feedback: "0 accesses pe VERY_HIGH confidence — ye false positive hai"
-pub fn compute_confidence(structural_score: u32, usage_score: u64) -> (ConfidenceLevel, f64) {
+/// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
+pub fn compute_confidence(structural_score: u32, usage_score: u64, is_init_once_sync: bool) -> (ConfidenceLevel, f64) {
     // log10(max(usage_score,1) + 1) * 25 — review fix for usage_score=1 edge case
     let usage_component = (((usage_score.max(1) + 1) as f64).log10()) * 25.0;
-    let raw = structural_score as f64 + usage_component;
+    let mut raw = structural_score as f64 + usage_component;
 
-    // Cap: if no actual usage evidence, structural-only confidence is at most MEDIUM
-    if usage_score == 0 {
-        let capped_level = if raw > 25.0 {
-            ConfidenceLevel::Medium
-        } else {
-            ConfidenceLevel::Low
-        };
-        return (capped_level, raw);
+    if is_init_once_sync {
+        raw *= 0.5;
     }
+
+
 
     let level = if raw > 75.0 {
         ConfidenceLevel::VeryHigh
@@ -714,10 +854,20 @@ pub fn compute_confidence(structural_score: u32, usage_score: u64) -> (Confidenc
 
 /// Compute total usage score for a set of co-located fields.
 /// Plan: usage_score = sum of field_score for all co-located fields
-pub fn compute_usage_score(report: &StructUsageReport, field_indices: &[usize]) -> u64 {
+///
+/// v0.4.1: Now accepts per-field ConcurrencyClass map to apply
+/// type-aware discounts (NeverShareable=0, InitOnceSync=0.5x).
+pub fn compute_usage_score(
+    report: &StructUsageReport,
+    field_indices: &[usize],
+    field_classes: &HashMap<usize, ConcurrencyClass>,
+) -> u64 {
     field_indices.iter()
-        .filter_map(|idx| report.field_stats.get(idx))
-        .map(compute_field_score)
+        .filter_map(|idx| {
+            let stats = report.field_stats.get(idx)?;
+            let class = field_classes.get(idx).copied().unwrap_or(ConcurrencyClass::Normal);
+            Some(compute_field_score(stats, class))
+        })
         .sum()
 }
 
