@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.2] - 2026-06-27
+### Added
+- **Channel Sharing Detection (LF202):** The MIR analysis engine now natively detects cross-thread struct sharing via channels (`mpsc::Sender`, `crossbeam_channel`, `flume`, `tokio::sync`). Structs structurally flagged as risky are now securely upgraded to CRITICAL (`LF202`) if they are verifiably sent across a thread boundary via `tx.send(data)`.
+- **Thread-Local Suppression:** Implemented `is_thread_local_with` heuristics to detect when a struct is instantiated within a `thread_local!` macro or work-stealing scheduler state. Such structs are definitively localized to a single thread, bypassing false-sharing risks, and are now automatically downgraded from `LF200` to `LF201`.
+- **Unified Wrapper Peeling:** Introduced a centralized `utils::peel_transparent_wrappers` utility to traverse standard Rust transparency boundaries (`Arc`, `Box`, `Rc`, `Option`, `Cell`, `RefCell`). This logic guarantees synchronized type peeling across both the structural AST crawler and the MIR usage engine.
+
+### Changed
+- **LF201 Lint Level:** Promoted the default lint level of `LINEFAULT_LF201` (low-confidence structural hint) from `Allow` to `Warn`, granting developers visibility into suppressed Thread-Local warnings and structurally-risky-but-unused structs without noise filtering.
+
 ## [0.4.1] - 2026-06-26
 ### Added
 - **Sync-Aware Concurrency Classification**: Implemented exact-path struct field classification to differentiate between `NeverShareable` (e.g. `Cell`, `RefCell`, `Rc`) and `InitOnceSync` (e.g. `OnceLock`, `LazyLock`) types.
