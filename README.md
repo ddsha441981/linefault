@@ -157,8 +157,8 @@ LineFault v0.4.0 completes the engine with **cross-thread data flow analysis**, 
 **How It Works:**
 LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal across all function bodies in your crate:
 1. It scans for calls to `Arc::clone` and extracts the target generic `T`.
-2. It scans for closures passed into thread-spawning APIs.
-3. It analyzes the closure's `upvar_tys()` to trace if the `Arc<T>` or a raw reference `&T` was moved across the thread boundary.
+2. It scans for closures passed into thread-spawning APIs (`spawn`) or cross-thread channel sends (`tx.send`).
+3. It analyzes the closure's `upvar_tys()` or the channel message type to trace if the `Arc<T>` or a raw reference `&T` was moved across the thread boundary.
 4. If a struct matches both structural false-sharing conditions and cross-thread movement, the engine upgrades the confidence to CRITICAL/HIGH, bypassing all lower-bound usage thresholds.
 
 ---
@@ -206,7 +206,7 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.1)
+## ⚠️ Known Limitations (v0.4.2)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
@@ -216,7 +216,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis truncates at a configurable nesting depth (default 10, configurable via `max_nesting_depth` in `linefault.toml`). When truncation occurs, a transparent diagnostic note is emitted.
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
 6. **Consuming Iterators (`IntoIter`):** May appear with structural confidence scores because they inherit the parent struct's concurrent field layout. However, `IntoIter` types take ownership via `into_iter()` and cannot be shared across threads — treat structural warnings on consuming iterators as informational only.
-7. **LF201 Silent by Default:** The `LF201` low-confidence lint is declared at `Allow` level. It will not appear in output unless explicitly enabled with `#![warn(linefault::linefault_lf201)]`. This is intentional — LF201 fires on structural risk with no usage evidence, which produces noise in most codebases.
+7. **Thread-Local False Positives:** While v0.4.2 suppresses structs inside `thread_local!` and Rayon's worker-state, custom thread-local schedulers may still receive LF200 warnings if they don't use standard thread-local APIs.
 
 ### 🧪 Feature Support Matrix
 
@@ -235,7 +235,9 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | MIR Usage Scoring (LF200) | ✅ |
 | Iterator Chain Detection  | ✅ |
 | Loop Depth Weighting      | ✅ |
-| SharingEvidence (Confirmed) | 🚧 |
+| SharingEvidence (Confirmed) | ✅ |
+| Channel Sharing (LF202)   | ✅ |
+| Thread-Local Suppression  | ✅ |
 | Enums            | ✅      |
 | Unions           | ❌     |
 
