@@ -1,10 +1,10 @@
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `count`, `total` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:16:1
    |
-16 | / struct BasicCounter {
-17 | |     count: AtomicU64,
-18 | |     total: AtomicU64,
-19 | | }
+LL | / struct BasicCounter {
+LL | |     count: AtomicU64,
+LL | |     total: AtomicU64,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -15,10 +15,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `hot_field`, `cold_field` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:32:1
    |
-32 | / struct LoopyCounter {
-33 | |     hot_field: AtomicU64,
-34 | |     cold_field: AtomicU64,
-35 | | }
+LL | / struct LoopyCounter {
+LL | |     hot_field: AtomicU64,
+LL | |     cold_field: AtomicU64,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -28,10 +28,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `progress`, `checksum` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:48:1
    |
-48 | / struct MatrixWorker {
-49 | |     progress: AtomicUsize,
-50 | |     checksum: AtomicUsize,
-51 | | }
+LL | / struct MatrixWorker {
+LL | |     progress: AtomicUsize,
+LL | |     checksum: AtomicUsize,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -41,10 +41,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:65:1
    |
-65 | / struct PureDataStruct {
-66 | |     a: AtomicU64,
-67 | |     b: AtomicU64,
-68 | | }
+LL | / struct PureDataStruct {
+LL | |     a: AtomicU64,
+LL | |     b: AtomicU64,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -54,10 +54,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `readers`, `writers` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:71:1
    |
-71 | / struct SharedState {
-72 | |     readers: AtomicUsize,
-73 | |     writers: AtomicUsize,
-74 | | }
+LL | / struct SharedState {
+LL | |     readers: AtomicUsize,
+LL | |     writers: AtomicUsize,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -67,10 +67,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `BasicCounter` are co-located AND accessed 4 times across 2 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:16:1
    |
-16 | / struct BasicCounter {
-17 | |     count: AtomicU64,
-18 | |     total: AtomicU64,
-19 | | }
+LL | / struct BasicCounter {
+LL | |     count: AtomicU64,
+LL | |     total: AtomicU64,
+LL | | }
    | |_^
    |
    = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
@@ -80,10 +80,10 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `BasicCounter` a
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `LoopyCounter` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
   --> $DIR/mir_spike.rs:32:1
    |
-32 | / struct LoopyCounter {
-33 | |     hot_field: AtomicU64,
-34 | |     cold_field: AtomicU64,
-35 | | }
+LL | / struct LoopyCounter {
+LL | |     hot_field: AtomicU64,
+LL | |     cold_field: AtomicU64,
+LL | | }
    | |_^
    |
    = note: confidence raw=154.0, structural=120, usage=22, sharing=Possible
@@ -92,10 +92,10 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `LoopyCounter` a
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `MatrixWorker` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
   --> $DIR/mir_spike.rs:48:1
    |
-48 | / struct MatrixWorker {
-49 | |     progress: AtomicUsize,
-50 | |     checksum: AtomicUsize,
-51 | | }
+LL | / struct MatrixWorker {
+LL | |     progress: AtomicUsize,
+LL | |     checksum: AtomicUsize,
+LL | | }
    | |_^
    |
    = note: confidence raw=178.6, structural=120, usage=220, sharing=Possible
@@ -104,10 +104,10 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `MatrixWorker` a
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `PureDataStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:65:1
    |
-65 | / struct PureDataStruct {
-66 | |     a: AtomicU64,
-67 | |     b: AtomicU64,
-68 | | }
+LL | / struct PureDataStruct {
+LL | |     a: AtomicU64,
+LL | |     b: AtomicU64,
+LL | | }
    | |_^
    |
    = note: confidence raw=127.5, structural=120, usage=0, sharing=Possible
@@ -116,13 +116,14 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `PureDataStruct`
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `SharedState` are co-located AND accessed 6 times across 3 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:71:1
    |
-71 | / struct SharedState {
-72 | |     readers: AtomicUsize,
-73 | |     writers: AtomicUsize,
-74 | | }
+LL | / struct SharedState {
+LL | |     readers: AtomicUsize,
+LL | |     writers: AtomicUsize,
+LL | | }
    | |_^
    |
    = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: 10 warnings emitted
+

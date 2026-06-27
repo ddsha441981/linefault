@@ -1,10 +1,10 @@
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `reads`, `writes` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/lf200_usage_scoring.rs:12:1
    |
-12 | / struct HotCounter {
-13 | |     reads: AtomicU64,
-14 | |     writes: AtomicU64,
-15 | | }
+LL | / struct HotCounter {
+LL | |     reads: AtomicU64,
+LL | |     writes: AtomicU64,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -15,10 +15,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `x`, `y` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/lf200_usage_scoring.rs:27:1
    |
-27 | / struct NoImplStruct {
-28 | |     x: AtomicUsize,
-29 | |     y: AtomicUsize,
-30 | | }
+LL | / struct NoImplStruct {
+LL | |     x: AtomicUsize,
+LL | |     y: AtomicUsize,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -28,10 +28,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `counter`, `flag` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/lf200_usage_scoring.rs:33:1
    |
-33 | / struct LightStruct {
-34 | |     counter: AtomicU64,
-35 | |     flag: AtomicU64,
-36 | | }
+LL | / struct LightStruct {
+LL | |     counter: AtomicU64,
+LL | |     flag: AtomicU64,
+LL | | }
    | |_^
    |
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -41,10 +41,10 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `HotCounter` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
   --> $DIR/lf200_usage_scoring.rs:12:1
    |
-12 | / struct HotCounter {
-13 | |     reads: AtomicU64,
-14 | |     writes: AtomicU64,
-15 | | }
+LL | / struct HotCounter {
+LL | |     reads: AtomicU64,
+LL | |     writes: AtomicU64,
+LL | | }
    | |_^
    |
    = note: confidence raw=154.0, structural=120, usage=22, sharing=Possible
@@ -54,10 +54,10 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `HotCounter` are
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `NoImplStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/lf200_usage_scoring.rs:27:1
    |
-27 | / struct NoImplStruct {
-28 | |     x: AtomicUsize,
-29 | |     y: AtomicUsize,
-30 | | }
+LL | / struct NoImplStruct {
+LL | |     x: AtomicUsize,
+LL | |     y: AtomicUsize,
+LL | | }
    | |_^
    |
    = note: confidence raw=127.5, structural=120, usage=0, sharing=Possible
@@ -66,13 +66,14 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `NoImplStruct` a
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `LightStruct` are co-located AND accessed 2 times across 1 impl methods (0 in loops)
   --> $DIR/lf200_usage_scoring.rs:33:1
    |
-33 | / struct LightStruct {
-34 | |     counter: AtomicU64,
-35 | |     flag: AtomicU64,
-36 | | }
+LL | / struct LightStruct {
+LL | |     counter: AtomicU64,
+LL | |     flag: AtomicU64,
+LL | | }
    | |_^
    |
    = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: 6 warnings emitted
+

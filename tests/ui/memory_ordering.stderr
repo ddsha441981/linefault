@@ -1,22 +1,63 @@
 warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
- --> $DIR/memory_ordering.rs:7:5
-  |
-7 |     counter.fetch_add(1, Ordering::SeqCst);
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
-  = note: estimated gain: ~100% reduction in barrier overhead on this operation
-  = note: confidence: HIGH — no thread reads and reacts to this value
-  = note: `#[warn(linefault_memory_ordering)]` on by default
+  --> $DIR/memory_ordering.rs:7:5
+   |
+LL |     counter.fetch_add(1, Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HIGH — no thread reads and reacts to this value
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF100] `load` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/memory_ordering.rs:10:14
+   |
+LL |     let _x = counter.load(Ordering::SeqCst);
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: Ordering::Acquire sufficient for loads on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: MEDIUM — cross-thread store might require SeqCst if globally synchronized
+
+warning: [LF100] `store` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/memory_ordering.rs:13:5
+   |
+LL |     counter.store(10, Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: Ordering::Release sufficient for stores on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: MEDIUM — cross-thread load might require SeqCst if globally synchronized
+
+warning: [LF102] `fence` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/memory_ordering.rs:16:5
+   |
+LL |     fence(Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: A SeqCst fence emits a heavy global memory barrier. Consider if Acquire/Release fences are sufficient.
+   = note: estimated gain: ~100% reduction in barrier overhead
+   = note: confidence: HIGH — explicit global fences are often unnecessary and bottleneck performance.
+
+warning: [LF102] `compiler_fence` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/memory_ordering.rs:17:5
+   |
+LL |     compiler_fence(Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: A SeqCst fence emits a heavy global memory barrier. Consider if Acquire/Release fences are sufficient.
+   = note: estimated gain: ~100% reduction in barrier overhead
+   = note: confidence: HIGH — explicit global fences are often unnecessary and bottleneck performance.
 
 warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
   --> $DIR/memory_ordering.rs:24:9
    |
-24 |         counter.fetch_add(1, Ordering::SeqCst);
+LL |         counter.fetch_add(1, Ordering::SeqCst);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
    = note: estimated gain: ~100% reduction in barrier overhead on this operation
    = note: confidence: HIGH — no thread reads and reacts to this value
 
-warning: 2 warnings emitted
+warning: 6 warnings emitted
+
