@@ -73,7 +73,7 @@ LL | |     total: AtomicU64,
 LL | | }
    | |_^
    |
-   = note: confidence raw=141.1, structural=120, usage=6, sharing=Possible
+   = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
 
@@ -86,7 +86,7 @@ LL | |     cold_field: AtomicU64,
 LL | | }
    | |_^
    |
-   = note: confidence raw=164.6, structural=120, usage=60, sharing=Possible
+   = note: confidence raw=154.0, structural=120, usage=22, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `MatrixWorker` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
@@ -98,10 +98,10 @@ LL | |     checksum: AtomicUsize,
 LL | | }
    | |_^
    |
-   = note: confidence raw=189.5, structural=120, usage=600, sharing=Possible
+   = note: confidence raw=178.6, structural=120, usage=220, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
-warning: [LF200] [MEDIUM] [Alignment: Unconfirmed] fields in `PureDataStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `PureDataStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:65:1
    |
 LL | / struct PureDataStruct {
@@ -122,7 +122,7 @@ LL | |     writers: AtomicUsize,
 LL | | }
    | |_^
    |
-   = note: confidence raw=145.0, structural=120, usage=9, sharing=Possible
+   = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: 10 warnings emitted

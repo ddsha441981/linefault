@@ -47,11 +47,11 @@ LL | |     writes: AtomicU64,
 LL | | }
    | |_^
    |
-   = note: confidence raw=164.6, structural=120, usage=60, sharing=Possible
+   = note: confidence raw=154.0, structural=120, usage=22, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
 
-warning: [LF200] [MEDIUM] [Alignment: Unconfirmed] fields in `NoImplStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `NoImplStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/lf200_usage_scoring.rs:27:1
    |
 LL | / struct NoImplStruct {
@@ -72,7 +72,7 @@ LL | |     flag: AtomicU64,
 LL | | }
    | |_^
    |
-   = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
+   = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: 6 warnings emitted

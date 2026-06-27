@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1] - 2026-06-26
+### Added
+- **Sync-Aware Concurrency Classification**: Implemented exact-path struct field classification to differentiate between `NeverShareable` (e.g. `Cell`, `RefCell`, `Rc`) and `InitOnceSync` (e.g. `OnceLock`, `LazyLock`) types.
+- **Recursive Structure Evaluation**: `InitOnceSync` classification recursively evaluates nested fields, properly assigning a 0.5x discount to the final raw score of outer structs (e.g., UI elements wrapping `OnceLock`) that primarily follow a write-once/read-many pattern.
+
+### Changed
+- **Read/Write Sensitivity Scaling**: MIR analysis now granularly separates reads (loads/immutables) from writes (stores/mutating usages/atomic rmw). Reads receive a 0.1x weight multiplier (as they keep cache lines shared in x86 TSO architectures without invalidation) while writes are weighed at 1.0x. This heavily suppresses false positives in structures with intense read traffic but minimal write traffic.
+- **Uncapped Global Severity Boundaries**: Removed the artificial severity cap that previously restricted structs with 0 local (intra-crate) usages to `MEDIUM` confidence. Structs with high structural risk but no local usages (e.g., cross-crate types like `server::Connection`) will now properly escalate to `HIGH` or `VERY_HIGH` based strictly on mathematical severity bounds.
+
 ## [0.4.0] - 2026-06-25
 ### Added
 - **ICE-Free MIR Traversal Architecture (Phase 2):** Eliminated the `hir_body_owners()` incremental compilation ICE. LineFault now natively hooks into `rustc_lint::LateLintPass::check_body` to safely inspect `tcx.optimized_mir()` in the correct query-safe order.
