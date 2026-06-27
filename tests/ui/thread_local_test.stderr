@@ -92,3 +92,4 @@ LL | | }
    = note: Known Limitation: Suppression is type-wide, not site-specific. If this type is also used outside thread_local! elsewhere, that usage won't be separately flagged.
 
 warning: 8 warnings emitted
+

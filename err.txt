@@ -1,215 +1,60 @@
-ddsha441981@ddsha441981-Latitude-7490:~/Desktop/LineFault/linefault$ cargo build
-CARGO_INCREMENTAL=0 DYLINT_LIBRARY_PATH=$PWD/target/debug cargo dylint --lib linefault --manifest-path dummy/Cargo.toml
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.10s
-Checking with toolchain `nightly-2026-04-16-x86_64-unknown-linux-gnu`
-warning: fields `a` and `b` are never read
-  --> src/main.rs:10:5
+    Checking linefault v0.2.0 (/home/ddsha441981/Desktop/LineFault/linefault)
+warning: unused import: `HashSet`
+  --> src/mir_usage.rs:23:33
    |
- 9 | struct BadStruct {
-   |        --------- fields in this struct
-10 |     a: AtomicUsize,
-   |     ^
-11 |     b: AtomicUsize,
-   |     ^
+23 | use std::collections::{HashMap, HashSet};
+   |                                 ^^^^^^^
    |
-   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-warning: field `0` is never read
-  --> src/main.rs:16:22
+warning: unused import: `declare_lint_pass`
+  --> src/lib.rs:20:35
    |
-16 | struct AlignedAtomic(AtomicUsize);
-   |        ------------- ^^^^^^^^^^^
-   |        |
-   |        field in this struct
-   |
-   = help: consider removing this field
+20 | use rustc_session::{declare_lint, declare_lint_pass, impl_lint_pass};
+   |                                   ^^^^^^^^^^^^^^^^^
 
-warning: fields `a` and `b` are never read
-  --> src/main.rs:19:5
-   |
-18 | struct GoodStructAligned {
-   |        ----------------- fields in this struct
-19 |     a: AtomicUsize,
-   |     ^
-20 |     b: AlignedAtomic,
-   |     ^
+error[E0308]: mismatched types
+   --> src/lib.rs:671:24
+    |
+671 |                 if let Some(default_id) = cx.tcx.const_param_default(param.def_id) {
+    |                        ^^^^^^^^^^^^^^^^   ---------------------------------------- this expression has type `EarlyBinder<TyCtxt<'_>, rustc_middle::ty::Const<'_>>`
+    |                        |
+    |                        expected `EarlyBinder<TyCtxt<'_>, Const<'_>>`, found `Option<_>`
+    |
+    = note: expected struct `EarlyBinder<TyCtxt<'_>, rustc_middle::ty::Const<'_>>`
+                 found enum `std::option::Option<_>`
 
-warning: fields `a` and `b` are never read
-  --> src/main.rs:25:5
-   |
-24 | struct OnlyOne {
-   |        ------- fields in this struct
-25 |     a: AtomicUsize,
-   |     ^
-26 |     b: usize,
-   |     ^
+error[E0599]: no associated function or constant named `from_usize` found for struct `rustc_middle::ty::Const<'tcx>` in the current scope
+   --> src/lib.rs:674:32
+    |
+674 |                     ty::Const::from_usize(cx.tcx, 1).into()
+    |                                ^^^^^^^^^^ associated function or constant not found in `rustc_middle::ty::Const<'_>`
+    |
+note: if you're trying to build a new `rustc_middle::ty::Const<'_>` consider using one of the following associated functions:
+      rustc_middle::ty::Const::<'tcx>::new
+      rustc_middle::ty::Const::<'tcx>::new_param
+      rustc_middle::ty::Const::<'tcx>::new_var
+      rustc_middle::ty::Const::<'tcx>::new_fresh
+      and 14 others
+   --> /home/ddsha441981/.rustup/toolchains/nightly-2026-04-16-x86_64-unknown-linux-gnu/lib/rustlib/rustc-src/rust/compiler/rustc_middle/src/ty/consts.rs:71:5
+    |
+ 71 |     pub fn new(tcx: TyCtxt<'tcx>, kind: ty::ConstKind<'tcx>) -> Const<'tcx> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 76 |     pub fn new_param(tcx: TyCtxt<'tcx>, param: ty::ParamConst) -> Const<'tcx> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 81 |     pub fn new_var(tcx: TyCtxt<'tcx>, infer: ty::ConstVid) -> Const<'tcx> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 86 |     pub fn new_fresh(tcx: TyCtxt<'tcx>, fresh: u32) -> Const<'tcx> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: there is an associated function `from_target_usize` with a similar name
+    |
+674 |                     ty::Const::from_target_usize(cx.tcx, 1).into()
+    |                                     +++++++
 
-warning: fields `m` and `a` are never read
-  --> src/main.rs:31:5
-   |
-30 | struct BadMixed {
-   |        -------- fields in this struct
-31 |     m: Mutex<usize>,
-   |     ^
-32 |     a: AtomicUsize,
-   |     ^
-
-warning: fields `a` and `b` are never read
-  --> src/main.rs:39:5
-   |
-38 | struct BadStructAligned {
-   |        ---------------- fields in this struct
-39 |     a: AtomicUsize,
-   |     ^
-40 |     b: AtomicUsize,
-   |     ^
-
-warning: fields `inner` and `data` are never read
-  --> src/main.rs:45:5
-   |
-44 | struct SyntheticRwLock<T> {
-   |        --------------- fields in this struct
-45 |     inner: Mutex<()>, 
-   |     ^^^^^
-46 |     data: T,         
-   |     ^^^^
-
-warning: field `counters` is never read
-  --> src/main.rs:52:5
-   |
-51 | struct Sharded {
-   |        ------- field in this struct
-52 |     counters: [AtomicUsize; 8],
-   |     ^^^^^^^^
-
-warning: fields `padding` and `inner` are never read
-  --> src/main.rs:57:5
-   |
-56 | struct DeepWrapper {
-   |        ----------- fields in this struct
-57 |     padding: [u8; 1000], // 1000 bytes padding
-   |     ^^^^^^^
-58 |     inner: AtomicUsize,  // primitive is at offset 1000
-   |     ^^^^^
-
-warning: fields `a` and `w` are never read
-  --> src/main.rs:62:5
-   |
-61 | struct DeepFalseSharing {
-   |        ---------------- fields in this struct
-62 |     a: AtomicUsize,      // primitive at offset 0
-   |     ^
-63 |     w: DeepWrapper,      // Wrapper at offset 8, primitive at offset 1008
-   |     ^
-
-warning: fields `inner` and `more_padding` are never read
-  --> src/main.rs:67:5
-   |
-66 | struct AnotherDeepWrapper {
-   |        ------------------ fields in this struct
-67 |     inner: AtomicUsize,
-   |     ^^^^^
-68 |     more_padding: [u8; 1000],
-   |     ^^^^^^^^^^^^
-
-warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: fields `a` and `b` may false-share a cache line (offsets 0, 8, line=128 bytes). This is a structural heuristic and not a guaranteed false-sharing issue.
-  --> src/main.rs:9:1
-   |
- 9 | / struct BadStruct {
-10 | |     a: AtomicUsize,
-11 | |     b: AtomicUsize,
-12 | | }
-   | |_^
-   |
-help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-            note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-            Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
-  --> src/main.rs:11:5
-   |
-11 |     b: AtomicUsize,
-   |     ^^^^^^^^^^^^^^
-note: the lint level is defined here
-  --> src/main.rs:3:9
-   |
- 3 | #![warn(linefault)]
-   |         ^^^^^^^^^
-
-warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: fields `m` and `a` may false-share a cache line (offsets 0, 16, line=128 bytes). This is a structural heuristic and not a guaranteed false-sharing issue.
-  --> src/main.rs:30:1
-   |
-30 | / struct BadMixed {
-31 | |     m: Mutex<usize>,
-32 | |     a: AtomicUsize,
-33 | | }
-   | |_^
-   |
-help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-            note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-            Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
-  --> src/main.rs:32:5
-   |
-32 |     a: AtomicUsize,
-   |     ^^^^^^^^^^^^^^
-
-warning: [Type Confidence: High] [Alignment: Confirmed] Heuristic: fields `a` and `b` may false-share a cache line (offsets 0, 8, line=128 bytes). This is a structural heuristic and not a guaranteed false-sharing issue.
-  --> src/main.rs:38:1
-   |
-38 | / struct BadStructAligned {
-39 | |     a: AtomicUsize,
-40 | |     b: AtomicUsize,
-41 | | }
-   | |_^
-   |
-help: Wrap this field's type in a struct with `#[repr(align(128))]`, or insert manual padding bytes before it
-  --> src/main.rs:40:5
-   |
-40 |     b: AtomicUsize,
-   |     ^^^^^^^^^^^^^^
-
-warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: Array field `counters` contains concurrent primitives of size 8 bytes, which is less than cache line size 128 bytes. Adjacent elements will false-share.
-  --> src/main.rs:52:5
-   |
-52 |     counters: [AtomicUsize; 8],
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: Wrap the array's element type in a struct with `#[repr(align(128))]`
-   = note: `#[warn(linefault_array_sharding)]` on by default
-
-warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: fields `w.inner` and `a` may false-share a cache line (offsets 1000, 1008, line=128 bytes). This is a structural heuristic and not a guaranteed false-sharing issue.
-               note: repr(Rust) reordered fields from declaration order.
-  --> src/main.rs:61:1
-   |
-61 | / struct DeepFalseSharing {
-62 | |     a: AtomicUsize,      // primitive at offset 0
-63 | |     w: DeepWrapper,      // Wrapper at offset 8, primitive at offset 1008
-64 | | }
-   | |_^
-   |
-help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-            note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-            Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
-  --> src/main.rs:62:5
-   |
-62 |     a: AtomicUsize,      // primitive at offset 0
-   |     ^^^^^^^^^^^^^^
-
-warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: fields `a` and `w.inner` may false-share a cache line (offsets 0, 8, line=128 bytes). This is a structural heuristic and not a guaranteed false-sharing issue.
-  --> src/main.rs:72:1
-   |
-72 | / struct DeepFalseSharingReal {
-73 | |     a: AtomicUsize,
-74 | |     w: AnotherDeepWrapper, // primitive at offset 8
-75 | | }
-   | |_^
-   |
-help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-            note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-            Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
-  --> src/main.rs:74:5
-   |
-74 |     w: AnotherDeepWrapper, // primitive at offset 8
-   |     ^^^^^^^^^^^^^^^^^^^^^
-
-warning: `dummy` (bin "dummy") generated 17 warnings
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
-ddsha441981@ddsha441981-Latitude-7490:~/Desktop/LineFault/linefault$ 
+Some errors have detailed explanations: E0308, E0599.
+For more information about an error, try `rustc --explain E0308`.
+warning: `linefault` (lib) generated 2 warnings
+error: could not compile `linefault` (lib) due to 2 previous errors; 2 warnings emitted

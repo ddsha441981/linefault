@@ -52,3 +52,4 @@ LL |     let _ = tx.send(data);
    = note: `#[warn(linefault_lf202)]` on by default
 
 warning: 4 warnings emitted
+
