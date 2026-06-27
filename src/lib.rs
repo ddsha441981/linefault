@@ -13,6 +13,7 @@ extern crate rustc_abi;
 pub mod config;
 pub mod memory_ordering;
 pub mod mir_usage;
+pub mod utils;
 
 use rustc_lint::LateLintPass;
 use rustc_middle::ty;
@@ -68,7 +69,7 @@ declare_lint! {
     /// Emitted when structural analysis detects risk but usage_score=0 and
     /// SharingEvidence=None. Suppressed by default via min_confidence=MEDIUM.
     pub LINEFAULT_LF201,
-    Allow,
+    Warn,
     "low-confidence structural false sharing hint (no usage signal)"
 }
 
@@ -109,6 +110,7 @@ pub struct Linefault {
     pub confirmed_types: std::collections::HashMap<rustc_span::def_id::DefId, mir_usage::ConfirmedEvidence>,
     pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, StructRiskInfo>,
     pub max_nesting_depth: usize,
+    pub thread_local_types: std::collections::HashSet<rustc_span::def_id::DefId>,
 }
 
 impl Default for Linefault {
@@ -118,6 +120,7 @@ impl Default for Linefault {
             confirmed_types: std::collections::HashMap::new(),
             risky_structs: std::collections::HashMap::new(),
             max_nesting_depth: config.max_nesting_depth,
+            thread_local_types: std::collections::HashSet::new(),
         }
     }
 }
@@ -560,12 +563,13 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         for (_bb, bb_data) in mir_body.basic_blocks.iter_enumerated() {
             let terminator = bb_data.terminator();
             if let rustc_middle::mir::TerminatorKind::Call { func, args, fn_span, .. } = &terminator.kind {
-                if let ty::FnDef(fn_def_id, generic_args) = func.ty(mir_body, tcx).kind() {
+                let fn_ty = func.ty(mir_body, tcx);
+                if let ty::FnDef(fn_def_id, generic_args) = fn_ty.kind() {
                     
                     // 1. Arc::clone detection
                     if mir_usage::is_arc_clone(tcx, *fn_def_id) {
                         if let Some(t) = generic_args.get(0).and_then(|a| a.as_type()) {
-                            let inner_ty = t;
+                            let inner_ty = utils::peel_transparent_wrappers(tcx, t, 0, self.max_nesting_depth);
                             if let ty::Adt(adt_def, _) = inner_ty.kind() {
                                 let struct_def_id = adt_def.did();
                                 self.confirmed_types.entry(struct_def_id).or_default().clone_site = Some(*fn_span);
@@ -581,27 +585,17 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             if let ty::Closure(_, closure_args) = closure_ty.kind() {
                                 let upvars = closure_args.as_closure().upvar_tys();
                                 for upvar_ty in upvars {
-                                    if let ty::Adt(adt_def, args) = upvar_ty.kind() {
-                                        if tcx.def_path_str(adt_def.did()).ends_with("::Arc") {
-                                            if let Some(inner_t) = args.get(0).and_then(|a| a.as_type()) {
-                                                if let ty::Adt(inner_adt, _) = inner_t.kind() {
-                                                    self.confirmed_types.entry(inner_adt.did()).or_default().spawn_site = Some(*fn_span);
-                                                }
-                                            }
-                                        }
+                                    let inner_ty = utils::peel_transparent_wrappers(tcx, upvar_ty, 0, self.max_nesting_depth);
+                                    if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                        self.confirmed_types.entry(adt_def.did()).or_default().spawn_site = Some(*fn_span);
                                     }
                                 }
                             } else if let ty::Coroutine(_, coroutine_args) = closure_ty.kind() {
                                 let upvars = coroutine_args.as_coroutine().upvar_tys();
                                 for upvar_ty in upvars {
-                                    if let ty::Adt(adt_def, args) = upvar_ty.kind() {
-                                        if tcx.def_path_str(adt_def.did()).ends_with("::Arc") {
-                                            if let Some(inner_t) = args.get(0).and_then(|a| a.as_type()) {
-                                                if let ty::Adt(inner_adt, _) = inner_t.kind() {
-                                                    self.confirmed_types.entry(inner_adt.did()).or_default().spawn_site = Some(*fn_span);
-                                                }
-                                            }
-                                        }
+                                    let inner_ty = utils::peel_transparent_wrappers(tcx, upvar_ty, 0, self.max_nesting_depth);
+                                    if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                        self.confirmed_types.entry(adt_def.did()).or_default().spawn_site = Some(*fn_span);
                                     }
                                 }
                             }
@@ -631,6 +625,26 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                                         self.confirmed_types.entry(adt_def.did()).or_default().scoped_ref_site = Some(*fn_span);
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // 4. Channel send
+                    if mir_usage::is_channel_send(tcx, *fn_def_id) {
+                        if let Some(t) = generic_args.get(0).and_then(|a| a.as_type()) {
+                            let inner_ty = utils::peel_transparent_wrappers(tcx, t, 0, self.max_nesting_depth);
+                            if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                self.confirmed_types.entry(adt_def.did()).or_default().channel_send_site = Some(*fn_span);
+                            }
+                        }
+                    }
+
+                    // 5. thread_local! suppression
+                    if mir_usage::is_thread_local_with(tcx, *fn_def_id) {
+                        if let Some(t) = generic_args.get(0).and_then(|a| a.as_type()) {
+                            let inner_ty = utils::peel_transparent_wrappers(tcx, t, 0, self.max_nesting_depth);
+                            if let ty::Adt(adt_def, _) = inner_ty.kind() {
+                                self.thread_local_types.insert(adt_def.did());
                             }
                         }
                     }
@@ -898,6 +912,16 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
                     }
                 });
+            } else if let Some(channel_span) = evidence.channel_send_site {
+                let msg = format!("[LF202] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
+                clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
+                    diag.span_note(channel_span, "sent across a thread boundary via channel here");
+                    diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
+                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (channel send)]");
+                    if info.hit_nesting_limit {
+                        diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                    }
+                });
             } else if let Some(scoped_span) = evidence.scoped_ref_site {
                 let msg = format!("[LF203] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF203, info.item_span, msg, |diag| {
@@ -908,7 +932,13 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     }
                 });
             } else {
-                if info.confidence >= min_confidence_level {
+                if self.thread_local_types.contains(&def_id) {
+                    let msg = format!("[LF201] low-confidence structural false sharing hint for `{}`", info.struct_name);
+                    clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF201, info.item_span, msg, |diag| {
+                        diag.note("Struct appears to be used via thread_local! — false sharing unlikely.");
+                        diag.note("Known Limitation: Suppression is type-wide, not site-specific. If this type is also used outside thread_local! elsewhere, that usage won't be separately flagged.");
+                    });
+                } else if info.confidence >= min_confidence_level {
                     let msg = format!(
                         "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
                          AND accessed {} times across {} impl methods ({} in loops)",

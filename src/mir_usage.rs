@@ -210,6 +210,7 @@ pub struct ConfirmedEvidence {
     pub clone_site: Option<rustc_span::Span>,
     pub spawn_site: Option<rustc_span::Span>,
     pub scoped_ref_site: Option<rustc_span::Span>,
+    pub channel_send_site: Option<rustc_span::Span>,
 }
 
 /// Sharing evidence level for a struct (corrected plan Section 4, line 370-414).
@@ -320,6 +321,30 @@ pub fn is_scoped_spawn(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     path.contains("crossbeam_utils::thread::Scope::spawn") ||
     path.contains("rayon::Scope::spawn") ||
     path.contains("rayon::ScopeFifo::spawn")
+}
+
+/// Helper: Detects channel send operations.
+pub fn is_channel_send(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    let path = tcx.def_path_str(def_id);
+    let is_send = path.ends_with("::send") || path.ends_with("::try_send") || path.ends_with("::send_timeout");
+    is_send && (
+        path.contains("mpsc::Sender") ||
+        path.contains("mpsc::SyncSender") ||
+        path.contains("mpsc::UnboundedSender") ||
+        path.contains("crossbeam_channel::Sender") ||
+        path.contains("flume::Sender") ||
+        path.contains("oneshot::Sender")
+    )
+}
+
+/// Helper: Detects thread_local! usage (.with, .with_borrow, etc).
+pub fn is_thread_local_with(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    let path = tcx.def_path_str(def_id);
+    let is_with = path.ends_with("::with") 
+        || path.ends_with("::with_borrow") 
+        || path.ends_with("::with_borrow_mut") 
+        || path.ends_with("::try_with");
+    is_with && path.contains("LocalKey")
 }
 
 // ============================================================================
