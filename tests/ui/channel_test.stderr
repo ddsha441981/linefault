@@ -1,10 +1,10 @@
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
  --> $DIR/channel_test.rs:5:1
   |
-5 | / pub struct SharedData {
-6 | |     pub a: AtomicUsize,
-7 | |     pub b: AtomicUsize,
-8 | | }
+LL | / pub struct SharedData {
+LL | |     pub a: AtomicUsize,
+LL | |     pub b: AtomicUsize,
+LL | | }
   | |_^
   |
   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
@@ -15,7 +15,7 @@ warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent 
 warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
   --> $DIR/channel_test.rs:12:9
    |
-12 |         self.a.fetch_add(1, Ordering::SeqCst);
+LL |         self.a.fetch_add(1, Ordering::SeqCst);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
@@ -26,7 +26,7 @@ warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than 
 warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
   --> $DIR/channel_test.rs:13:9
    |
-13 |         self.b.fetch_add(1, Ordering::SeqCst);
+LL |         self.b.fetch_add(1, Ordering::SeqCst);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
@@ -36,16 +36,16 @@ warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than 
 warning: [LF202] confirmed cross-thread false sharing risk in `SharedData`
   --> $DIR/channel_test.rs:5:1
    |
- 5 | / pub struct SharedData {
- 6 | |     pub a: AtomicUsize,
- 7 | |     pub b: AtomicUsize,
- 8 | | }
+LL | / pub struct SharedData {
+LL | |     pub a: AtomicUsize,
+LL | |     pub b: AtomicUsize,
+LL | | }
    | |_^
    |
 note: sent across a thread boundary via channel here
   --> $DIR/channel_test.rs:28:16
    |
-28 |     let _ = tx.send(data);
+LL |     let _ = tx.send(data);
    |                ^^^^^^^^^^
    = help: fields share a cache line and are accessed from different threads — consider #[repr(align(128))] or padding
    = note: [Confidence: HIGH] [Thread-Sharing: Confirmed (channel send)]
