@@ -51,4 +51,4 @@ LL |     let _ = tx.send(data);
    = note: [Confidence: HIGH] [Thread-Sharing: Confirmed (channel send)]
    = note: `#[warn(linefault_lf202)]` on by default
 
-warning: `linefault` (bin "linefault") generated 4 warnings
+warning: 4 warnings emitted

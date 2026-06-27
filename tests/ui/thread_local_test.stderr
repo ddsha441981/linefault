@@ -91,4 +91,4 @@ LL | | }
    = note: Struct appears to be used via thread_local! — false sharing unlikely.
    = note: Known Limitation: Suppression is type-wide, not site-specific. If this type is also used outside thread_local! elsewhere, that usage won't be separately flagged.
 
-warning: `linefault` (bin "linefault") generated 8 warnings
+warning: 8 warnings emitted
