@@ -52,11 +52,11 @@ Rust's borrow checker guarantees thread **safety** (no data races), but it offer
 - **Semantic Concurrency Detection:** Doesn't rely on string matching (`"Atomic"`, `"Mutex"`). It queries the `rustc` typing environment (`!ty.is_freeze`) to automatically detect *any* interior-mutable primitive containing an `UnsafeCell` (including `parking_lot`, `spin`, etc.).
 - **Deep Recursive Traversal:** Flattens deeply nested structs and wrapper types to find exactly where the internal concurrency primitives sit in memory.
 - **Array Sharding Detection:** Includes a dedicated `linefault_array_sharding` lint that catches anti-patterns like `[AtomicUsize; 8]` where adjacent elements share cache lines.
-- **Soundness Guard (`linefault_packed_atomic`):** A strict `Deny`-by-default lint that catches concurrency primitives (like `AtomicUsize`) placed inside `#[repr(packed)]` structs, preventing critical misaligned atomic operations.
+- **Soundness Guard (`linefault_packed_atomic`):** A strict `Deny`-by-default lint that catches concurrency primitives (like `AtomicUsize`) placed inside `#[repr(packed)]` structs, preventing critical misaligned atomic operations. *(Promoted to Deny-by-default in v0.4.3)*
 - **Dual-Dimension Confidence Tagging:** Clearly labels each warning with two distinct tags:
   - `[Type Confidence]`: Indicates if types were exactly matched (`High`) or generic parameters had to be mocked (`Estimate (T substituted)`).
-  - `[Alignment]`: Checks if your struct itself has the required `#[repr(align(128))]`. If not, it warns that the internal padding guarantees are `Unconfirmed`.
-- **Safe Generic Substitution:** Gracefully handles generic structs using trait-bound-aware resolution via `tcx.predicates_of()`. `T: Copy` types are substituted with 8-byte dummies, `T: Send/Sync` with 128-byte cache-line dummies, and unbounded types with pessimistic 128-byte dummies. Const generics (`N`) are resolved via `tcx.const_param_default()` with a safe `N=1` fallback to prevent monomorphization panics.
+  - `[Alignment]`: Checks if your struct itself has the required `#[repr(align(128))]`. If not, it warns that the internal padding guarantees are `Unconfirmed`. (Note: Alignment is treated purely as diagnostic metadata and does not artificially inflate structural risk scores as of v0.4.3).
+- **Safe Generic Substitution:** Gracefully handles generic structs using trait-bound-aware resolution via `tcx.predicates_of()`. `T: Copy` types are substituted with 8-byte dummies, `T: Send/Sync` with 128-byte cache-line dummies, and unbounded types with pessimistic 128-byte dummies. Const generics (`N`) are fully evaluated, injecting valid defaults or safe `N=1` fallbacks to compute accurate cache-line boundaries without monomorphization panics. *(Const Generics support added in v0.4.3)*
 
 ---
 
