@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] (v0.4.4)
+### Added
+- *(Upcoming features will be listed here)*
+
+### Changed
+- **Stale Comment Cleanup:** Removed an outdated comment in `src/mir_usage.rs` that incorrectly stated the `hir_body_owners()` ICE fix and cross-thread detection was deferred. These features were successfully stabilized in v0.4.0.
+
 ## [0.4.3] - 2026-06-28
 ### Added
 - **Soundness Lint Promotion:** The `linefault_packed_atomic` lint (preventing `#[repr(packed)]` structs with Atomics) is now fully validated as a critical `deny`-by-default guard against hardware undefined behavior.
