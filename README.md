@@ -206,7 +206,7 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.2)
+## ⚠️ Known Limitations (v0.4.3)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
@@ -216,7 +216,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis truncates at a configurable nesting depth (default 10, configurable via `max_nesting_depth` in `linefault.toml`). When truncation occurs, a transparent diagnostic note is emitted.
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
 6. **Consuming Iterators (`IntoIter`):** May appear with structural confidence scores because they inherit the parent struct's concurrent field layout. However, `IntoIter` types take ownership via `into_iter()` and cannot be shared across threads — treat structural warnings on consuming iterators as informational only.
-7. **Thread-Local False Positives:** While v0.4.2 suppresses structs inside `thread_local!` and Rayon's worker-state, custom thread-local schedulers may still receive LF200 warnings if they don't use standard thread-local APIs.
+7. **Thread-Local False Positives:** While v0.4.3 suppresses structs inside `thread_local!` and Rayon's worker-state, custom thread-local schedulers may still receive LF200 warnings if they don't use standard thread-local APIs.
 
 ### 🧪 Feature Support Matrix
 
@@ -242,7 +242,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | Unions           | ❌     |
 
 **Status Notes & Future Work:**
-* ✅ **Const Generics (v0.4.0):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
+* ✅ **Const Generics (v0.4.3):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
 * ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout.
 * ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
 
