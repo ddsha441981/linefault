@@ -1,14 +1,18 @@
 #!/bin/bash
 
 # Setup environment
-cd /home/ddsha441981/Desktop/LineFault
-export DYLINT_LIBRARY_PATH=$(pwd)/linefault/target/debug
-RESULT="/home/ddsha441981/Desktop/LineFault/v0.4.3_verification_final.txt"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LINEFAULT_DIR="$(dirname "$SCRIPT_DIR")"
+PARENT_DIR="$(dirname "$LINEFAULT_DIR")"
+
+cd "$PARENT_DIR"
+export DYLINT_LIBRARY_PATH="$LINEFAULT_DIR/target/debug"
+RESULT="$LINEFAULT_DIR/scripts/verification_final.txt"
 
 # Rebuild linefault
-cd linefault
+cd "$LINEFAULT_DIR"
 cargo build
-cd ../external_tests
+cd "$PARENT_DIR/external_tests"
 
 # Initialize report
 echo "═══════════════════════════════════════════════════════════════" > $RESULT

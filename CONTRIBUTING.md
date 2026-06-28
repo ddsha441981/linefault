@@ -39,7 +39,19 @@ cargo test --lib ui -- --bless
 ### 2. Real-World Validation
 Before submitting major structural changes or MIR engine tweaks, you should validate your changes against real-world crates to ensure you haven't introduced infinite loops, ICEs (Internal Compiler Errors), or massive false-positive regressions.
 
-You can use the provided verification script:
+You can use the provided verification script. First, create an `external_tests` folder **one level above** the linefault repository (i.e. alongside it), and clone the target projects (`tokio`, `crossbeam`, etc.) into it:
+```bash
+# From the linefault repository root, go up one level
+cd .. 
+mkdir external_tests && cd external_tests
+git clone https://github.com/crossbeam-rs/crossbeam.git
+git clone https://github.com/tokio-rs/tokio.git
+git clone https://github.com/rayon-rs/rayon.git
+# ... clone other repos as needed
+cd ../linefault
+```
+
+Then run the script:
 ```bash
 cd scripts
 ./run_verification.sh
