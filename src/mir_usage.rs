@@ -268,11 +268,9 @@ pub fn detect_sharing_evidence<'tcx>(
     // Has non-Freeze fields (atomics/UnsafeCell) → at minimum Possible.
     // These types are designed for concurrent access.
     //
-    // Note: Full Confirmed detection (Arc<T> + spawn scan) deferred.
-    // The crate-wide hir_body_owners() scan causes incremental compilation ICE
-    // (lints_that_dont_need_to_run query conflict). Safe approach for v0.3.0:
-    // return Possible for all non-Freeze types. Confirmed detection requires
-    // a separate pre-pass or callback-based architecture (v0.4.0).
+    // Note: The actual Dataflow/Escape Analysis (Arc + spawn scan) and
+    // the hir_body_owners() ICE fix were successfully implemented and 
+    // shipped in v0.4.0 via LateLintPass::check_body.
     SharingEvidence::Possible
 }
 
