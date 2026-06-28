@@ -130,9 +130,14 @@ Create a `linefault.toml` in your workspace root to control LF200 behavior:
 
 ```toml
 # linefault.toml
+
 # Suppress warnings below this confidence level.
 # Valid values: LOW, MEDIUM, HIGH, VERY_HIGH
 min_confidence = "MEDIUM"
+
+# Prevents stack overflow on deeply nested generic types.
+# Truncates layout analysis if a struct exceeds this depth.
+max_nesting_depth = 10
 ```
 
 | Value | Effect |
