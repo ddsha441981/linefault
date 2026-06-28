@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.3] - 2026-06-28
+### Added
+- **Soundness Lint Promotion:** The `linefault_packed_atomic` lint (preventing `#[repr(packed)]` structs with Atomics) is now fully validated as a critical `deny`-by-default guard against hardware undefined behavior.
+
+### Changed
+- **Decoupled Structural Scoring:** Removed the hardcoded artificial +100 risk multiplier for structs using `#[repr(align(N))]`. Structural false-sharing risk is now scored exclusively on field spans and usage patterns, treating alignment as pure metadata rather than inflating scores.
+- **Const Generics Analysis:** Fixed generic parameter substitutions to properly handle const generic variables (e.g. `Bucket<const N: usize>`), ensuring these structs are natively analyzed for structural cache-line risks instead of being skipped.
+
+### Fixed
+- **Diagnostic Tooling Stability:** Patched the `run_verification.sh` validation scripts. Eliminated non-deterministic warning counts caused by a race condition where `deny`-level errors aborted other crates during parallel `cargo dylint` execution.
+
 ## [0.4.2] - 2026-06-27
 ### Added
 - **Channel Sharing Detection (LF202):** The MIR analysis engine now natively detects cross-thread struct sharing via channels (`mpsc::Sender`, `crossbeam_channel`, `flume`, `tokio::sync`). Structs structurally flagged as risky are now securely upgraded to CRITICAL (`LF202`) if they are verifiably sent across a thread boundary via `tx.send(data)`.

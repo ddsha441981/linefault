@@ -20,7 +20,7 @@ use rustc_middle::mir::{self, BasicBlock, TerminatorKind};
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_session::{declare_lint, declare_lint_pass};
 use rustc_span::def_id::DefId;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 // ============================================================================
 // Data Structures (from corrected plan Section 4, Phase 1)

@@ -1,0 +1,90 @@
+warning: [Type Confidence: Estimate (T substituted)] [Alignment: Unconfirmed] Heuristic: Array field `flags` contains concurrent primitives of size 1 bytes, which is less than cache line size 128 bytes. Adjacent elements will false-share.
+  --> $DIR/0_lf204_const_generics_test.rs:5:5
+   |
+LL |     flags: [AtomicBool; N]
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: Wrap the array's element type in a struct with `#[repr(align(128))]`
+   = note: `#[warn(linefault_array_sharding)]` on by default
+
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/0_lf204_const_generics_test.rs:30:1
+   |
+LL | / pub struct LiveData<const N: usize> {
+LL | |     a: AtomicUsize,
+LL | |     data: [u8; N],
+LL | |     b: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/0_lf204_const_generics_test.rs:44:1
+   |
+LL | / pub struct Flagged<const B: bool> {
+LL | |     a: AtomicUsize,
+LL | |     b: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+
+warning: [LF204] [VERY_HIGH] [Const Generic Estimate] fields in `CounterArray` may suffer from false sharing
+  --> $DIR/0_lf204_const_generics_test.rs:4:1
+   |
+LL | / pub struct CounterArray<const N: usize> {
+LL | |     flags: [AtomicBool; N]
+LL | | }
+   | |_^
+   |
+   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf204)]` on by default
+
+warning: [LF204] [HIGH] [Const Generic Estimate] fields in `Padded` may suffer from false sharing
+  --> $DIR/0_lf204_const_generics_test.rs:16:1
+   |
+LL | / pub struct Padded<const N: usize> {
+LL | |     a: AtomicUsize,
+LL | |     _pad: [u8; N],
+LL | |     b: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = note: confidence raw=56.9, structural=45, usage=2, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+
+warning: [LF204] [VERY_HIGH] [Const Generic Estimate] fields in `LiveData` may suffer from false sharing
+  --> $DIR/0_lf204_const_generics_test.rs:30:1
+   |
+LL | / pub struct LiveData<const N: usize> {
+LL | |     a: AtomicUsize,
+LL | |     data: [u8; N],
+LL | |     b: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Flagged` are co-located AND accessed 4 times across 1 impl methods (0 in loops)
+  --> $DIR/0_lf204_const_generics_test.rs:44:1
+   |
+LL | / pub struct Flagged<const B: bool> {
+LL | |     a: AtomicUsize,
+LL | |     b: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf200)]` on by default
+
+warning: 7 warnings emitted
+
