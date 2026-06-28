@@ -69,6 +69,19 @@ LineFault now goes beyond structural false-sharing to analyze your **Concurrency
 - **LF101 (Pure Counters):** Detects `fetch_add`/`fetch_sub` where the return value is discarded, proving that no thread depends on the execution sequence, and recommends `Relaxed` (0 cycles).
 - **LF102 (Heavy Fences):** Flags explicit `std::sync::atomic::fence(SeqCst)` usages.
 - **Architecture-Aware & Configurable:** Cycle estimates dynamically adjust based on your compilation target (`aarch64` vs `x86_64`) and can be manually overridden via a `~/.linefault/latency.toml` configuration file.
+  
+  ```toml
+  # ~/.linefault/latency.toml
+  # Override default cycle cost estimates for your specific hardware
+  
+  [x86_64]
+  seq_cst_barrier_cycles = 88
+  relaxed_cycles = 0
+  
+  [aarch64]
+  seq_cst_barrier_cycles = 30
+  relaxed_cycles = 0
+  ```
 - **Confidence Scoring & Estimated Gain:** Warnings provide deterministic context-based confidence scores (`HIGH`, `MEDIUM`) and calculate the exact percentage reduction in CPU barrier overhead for the suggested fix.
 - **Context-Aware Heuristics:** Analyzes AST parents to detect lock-guarded critical sections (`Mutex`, `RwLock`) or external synchronization bounds (`spawn`, `join`, channels). It automatically upgrades confidence and suggests weaker orderings when the surrounding context provides implicit synchronization.
 
