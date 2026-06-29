@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] (v0.4.4)
+## [0.4.4] - 2026-06-29
 ### Added
 - **Known Limitations (Wrapper-Blindness):** Documented that LF200's usage engine currently operates with intra-procedural scope, scanning only inherent implementations of warned structs. Accesses routed through wrappers (e.g., `Lock<T>`, `Arc<Hook>`) are currently missed, causing `accessed 0 times` artifacts. This forms the roadmap for v0.5.0 (Two-Phase Cross-Body Accumulation).
 

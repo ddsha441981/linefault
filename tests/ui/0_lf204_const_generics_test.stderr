@@ -7,6 +7,19 @@ LL |     flags: [AtomicBool; N]
    = help: Wrap the array's element type in a struct with `#[repr(align(128))]`
    = note: `#[warn(linefault_array_sharding)]` on by default
 
+warning: [Type Confidence: Estimate (T substituted)] [Alignment: Unconfirmed] Heuristic: concurrent primitives `flags[0]`, `flags[1..]` are clustered (span < 128 bytes, offsets 0, 0). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/0_lf204_const_generics_test.rs:4:1
+   |
+LL | / pub struct CounterArray<const N: usize> {
+LL | |     flags: [AtomicBool; N]
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 1, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = note: `#[warn(linefault)]` on by default
+
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/0_lf204_const_generics_test.rs:30:1
    |
@@ -20,7 +33,6 @@ LL | | }
    = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
                  note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
                  Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
-   = note: `#[warn(linefault)]` on by default
 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/0_lf204_const_generics_test.rs:44:1
@@ -70,7 +82,7 @@ LL | |     b: AtomicUsize,
 LL | | }
    | |_^
    |
-   = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
+   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Flagged` are co-located AND accessed 4 times across 1 impl methods (0 in loops)
@@ -86,5 +98,5 @@ LL | | }
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
 
-warning: 7 warnings emitted
+warning: 8 warnings emitted
 

@@ -16,14 +16,14 @@ cd "$PARENT_DIR/external_tests"
 
 # Initialize report
 echo "═══════════════════════════════════════════════════════════════" > $RESULT
-echo "  LineFault v0.4.3 — VERIFICATION RUN" >> $RESULT
+echo "  LineFault v0.4.4 — VERIFICATION RUN" >> $RESULT
 echo "  Date: $(date '+%Y-%m-%d %H:%M:%S %Z')" >> $RESULT
 echo "  Branch: $(cd ../linefault && git log --oneline -1)" >> $RESULT
 echo "═══════════════════════════════════════════════════════════════" >> $RESULT
 echo "" >> $RESULT
 
 # Run tests
-for d in crossbeam hashbrown pulse_map rayon tokio torture_test torture_tests warp; do
+for d in dashmap parking_lot crossbeam hashbrown pulse_map rayon tokio torture_test torture_tests warp; do
     echo "" >> $RESULT
     echo "┌─────────────────────────────────────────────" >> $RESULT
     echo "│ TEST: $d" >> $RESULT
