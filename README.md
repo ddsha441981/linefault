@@ -69,6 +69,19 @@ LineFault now goes beyond structural false-sharing to analyze your **Concurrency
 - **LF101 (Pure Counters):** Detects `fetch_add`/`fetch_sub` where the return value is discarded, proving that no thread depends on the execution sequence, and recommends `Relaxed` (0 cycles).
 - **LF102 (Heavy Fences):** Flags explicit `std::sync::atomic::fence(SeqCst)` usages.
 - **Architecture-Aware & Configurable:** Cycle estimates dynamically adjust based on your compilation target (`aarch64` vs `x86_64`) and can be manually overridden via a `~/.linefault/latency.toml` configuration file.
+  
+  ```toml
+  # ~/.linefault/latency.toml
+  # Override default cycle cost estimates for your specific hardware
+  
+  [x86_64]
+  seq_cst_barrier_cycles = 88
+  relaxed_cycles = 0
+  
+  [aarch64]
+  seq_cst_barrier_cycles = 30
+  relaxed_cycles = 0
+  ```
 - **Confidence Scoring & Estimated Gain:** Warnings provide deterministic context-based confidence scores (`HIGH`, `MEDIUM`) and calculate the exact percentage reduction in CPU barrier overhead for the suggested fix.
 - **Context-Aware Heuristics:** Analyzes AST parents to detect lock-guarded critical sections (`Mutex`, `RwLock`) or external synchronization bounds (`spawn`, `join`, channels). It automatically upgrades confidence and suggests weaker orderings when the surrounding context provides implicit synchronization.
 
@@ -130,9 +143,14 @@ Create a `linefault.toml` in your workspace root to control LF200 behavior:
 
 ```toml
 # linefault.toml
+
 # Suppress warnings below this confidence level.
 # Valid values: LOW, MEDIUM, HIGH, VERY_HIGH
 min_confidence = "MEDIUM"
+
+# Prevents stack overflow on deeply nested generic types.
+# Truncates layout analysis if a struct exceeds this depth.
+max_nesting_depth = 10
 ```
 
 | Value | Effect |
@@ -206,7 +224,7 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.2)
+## ⚠️ Known Limitations (v0.4.3)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
@@ -216,7 +234,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis truncates at a configurable nesting depth (default 10, configurable via `max_nesting_depth` in `linefault.toml`). When truncation occurs, a transparent diagnostic note is emitted.
 5. **Raw Pointer / `unsafe` Internals (AtomicCell):** Types that manipulate fields through raw pointer operations (`ptr::write`, `ptr::read`, `transmute`) instead of direct field projections will show artificially low usage scores. For example, `crossbeam::AtomicCell<T>` shows 1 field access across 110 methods because its internal operations are opaque to MIR `Place::Field` tracking. This is a fundamental MIR limitation, not a bug.
 6. **Consuming Iterators (`IntoIter`):** May appear with structural confidence scores because they inherit the parent struct's concurrent field layout. However, `IntoIter` types take ownership via `into_iter()` and cannot be shared across threads — treat structural warnings on consuming iterators as informational only.
-7. **Thread-Local False Positives:** While v0.4.2 suppresses structs inside `thread_local!` and Rayon's worker-state, custom thread-local schedulers may still receive LF200 warnings if they don't use standard thread-local APIs.
+7. **Thread-Local False Positives:** While v0.4.3 suppresses structs inside `thread_local!` and Rayon's worker-state, custom thread-local schedulers may still receive LF200 warnings if they don't use standard thread-local APIs.
 
 ### 🧪 Feature Support Matrix
 
@@ -242,7 +260,7 @@ LineFault is a **structural + usage heuristic**, not a strict semantic guarantee
 | Unions           | ❌     |
 
 **Status Notes & Future Work:**
-* ✅ **Const Generics (v0.4.0):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
+* ✅ **Const Generics (v0.4.3):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
 * ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout.
 * ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
 

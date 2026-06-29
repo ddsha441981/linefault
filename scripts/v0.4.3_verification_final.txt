@@ -1,0 +1,122 @@
+═══════════════════════════════════════════════════════════════
+  LineFault v0.4.3 — VERIFICATION RUN
+  Date: 2026-06-28 08:57:25 IST
+  Branch: 86d16d1 fix: Correct indentation of multiline help text in stderr
+═══════════════════════════════════════════════════════════════
+
+
+┌─────────────────────────────────────────────
+│ TEST: crossbeam
+└─────────────────────────────────────────────
+  Warnings: 136
+  Panics/ICE: 0
+  LF200 hits: 42
+  LF201 hits: 0
+  LF204 hits: 0
+  LF100/101/102 hits: 78
+  LF202/203 hits: 0
+  Phase4 generic tags: 7
+  Nesting truncation notes: 0
+  Exit code: 0
+
+┌─────────────────────────────────────────────
+│ TEST: hashbrown
+└─────────────────────────────────────────────
+  Warnings: 0
+  Panics/ICE: 0
+  LF200 hits: 0
+  LF201 hits: 0
+  LF204 hits: 0
+  LF100/101/102 hits: 0
+  LF202/203 hits: 0
+  Phase4 generic tags: 0
+  Nesting truncation notes: 0
+  Exit code: 0
+
+┌─────────────────────────────────────────────
+│ TEST: pulse_map
+└─────────────────────────────────────────────
+  Warnings: 4
+  Panics/ICE: 0
+  LF200 hits: 2
+  LF201 hits: 0
+  LF204 hits: 0
+  LF100/101/102 hits: 0
+  LF202/203 hits: 0
+  Phase4 generic tags: 0
+  Nesting truncation notes: 0
+  Exit code: 0
+
+┌─────────────────────────────────────────────
+│ TEST: rayon
+└─────────────────────────────────────────────
+  Warnings: 35
+  Panics/ICE: 0
+  LF200 hits: 16
+  LF201 hits: 1
+  LF204 hits: 0
+  LF100/101/102 hits: 8
+  LF202/203 hits: 0
+  Phase4 generic tags: 1
+  Nesting truncation notes: 0
+  Exit code: 0
+
+┌─────────────────────────────────────────────
+│ TEST: tokio
+└─────────────────────────────────────────────
+  Warnings: 230
+  Panics/ICE: 0
+  LF200 hits: 118
+  LF201 hits: 0
+  LF204 hits: 0
+  LF100/101/102 hits: 39
+  LF202/203 hits: 0
+  Phase4 generic tags: 13
+  Nesting truncation notes: 0
+  Exit code: 0
+
+┌─────────────────────────────────────────────
+│ TEST: torture_test
+└─────────────────────────────────────────────
+  Warnings: 31
+  Panics/ICE: 0
+  LF200 hits: 17
+  LF201 hits: 0
+  LF204 hits: 1
+  LF100/101/102 hits: 0
+  LF202/203 hits: 0
+  Phase4 generic tags: 0
+  Nesting truncation notes: 0
+  Exit code: 1
+
+┌─────────────────────────────────────────────
+│ TEST: torture_tests
+└─────────────────────────────────────────────
+  Warnings: 34
+  Panics/ICE: 0
+  LF200 hits: 18
+  LF201 hits: 0
+  LF204 hits: 1
+  LF100/101/102 hits: 0
+  LF202/203 hits: 0
+  Phase4 generic tags: 0
+  Nesting truncation notes: 0
+  Exit code: 1
+
+┌─────────────────────────────────────────────
+│ TEST: warp
+└─────────────────────────────────────────────
+  Warnings: 123
+  Panics/ICE: 0
+  LF200 hits: 86
+  LF201 hits: 0
+  LF204 hits: 0
+  LF100/101/102 hits: 15
+  LF202/203 hits: 0
+  Phase4 generic tags: 1
+  Nesting truncation notes: 0
+  Exit code: 0
+
+═══════════════════════════════════════════════════════════════
+  VERIFICATION COMPLETE
+═══════════════════════════════════════════════════════════════

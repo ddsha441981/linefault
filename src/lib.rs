@@ -198,15 +198,20 @@ fn get_primitives_recursive<'tcx>(
         // Priority 1 Fix: Stop recursing into external ADTs (std, core, parking_lot).
         // This treats them as leaf primitives and prevents leaking internal fields like `.v` or `futex`.
         if !def_id.is_local() {
+            // Universal Fix: If a type does not implement `Sync`, it cannot safely be shared across threads.
+            // Therefore, it cannot be a concurrent synchronization primitive causing false sharing.
+            // This natively filters out `Cell`, `RefCell`, `Rc`, `OnceCell`, and `UnsafeCell` (and custom user equivalents)
+            // without relying on brittle hardcoded path strings.
+            if let Some(sync_trait) = cx.tcx.lang_items().sync_trait() {
+                if !clippy_utils::ty::implements_trait(cx, ty, sync_trait, &[]) {
+                    visited.remove(&def_id);
+                    return vec![];
+                }
+            }
             visited.remove(&def_id);
             return vec![(0, name_prefix, base_offset, span, depends_on_t)];
         }
 
-        let path = cx.tcx.def_path_str(def_id);
-        if path == "core::cell::UnsafeCell" || path == "std::cell::UnsafeCell" {
-            visited.remove(&def_id);
-            return vec![(0, name_prefix, base_offset, span, depends_on_t)];
-        }
 
         if adt_def.is_struct() {
             let variant = adt_def.non_enum_variant();
@@ -244,6 +249,16 @@ fn get_primitives_recursive<'tcx>(
                     cx, field_ty, new_offset, new_name, span, depends_on_t, visited, depth + 1, max_nesting_depth, hit_nesting_limit
                 ));
             }
+        }
+    } else if let ty::Array(_elem_ty, len) = ty.kind() {
+        // If it's an array of non-Freeze elements, treat it as multiple primitives
+        // so that `valid_primitives.len() >= 2` correctly identifies it as a clustered group.
+        let array_len = len.try_to_target_usize(cx.tcx).unwrap_or(2);
+        if array_len >= 2 {
+            results.push((0, format!("{}[0]", name_prefix), base_offset, span, depends_on_t));
+            results.push((0, format!("{}[1..]", name_prefix), base_offset, span, depends_on_t));
+        } else {
+            results.push((0, name_prefix, base_offset, span, depends_on_t));
         }
     } else {
         results.push((0, name_prefix, base_offset, span, depends_on_t));
@@ -339,7 +354,7 @@ fn analyze_variant<'tcx>(
     cache_line_size: u64,
     struct_align: u64,
     max_nesting_depth: usize,
-) -> bool {
+) -> (bool, Vec<(usize, String, u64, Span, bool)>) {
     let get_confidence_msg = |d1: bool, d2: bool| -> (String, String) {
         let type_confidence = if has_generics && (d1 || d2) {
             type_confidence_msg.clone()
@@ -543,7 +558,7 @@ fn analyze_variant<'tcx>(
         // The hit_nesting_limit is now passed to the caller via hit_nesting_limit bool.
         // It's also returned by analyze_variant so we can store it in StructRiskInfo.
     }
-    hit_nesting_limit
+    (hit_nesting_limit, primitives)
 }
 
 impl<'tcx> LateLintPass<'tcx> for Linefault {
@@ -662,6 +677,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
     }
 
     fn check_item(&mut self, cx: &rustc_lint::LateContext<'tcx>, item: &'tcx rustc_hir::Item<'tcx>) {
+        let def_id = item.owner_id.def_id.to_def_id();
+        let name = cx.tcx.def_path_str(def_id);
+
         let hir_generics = match &item.kind {
             rustc_hir::ItemKind::Struct(_, g, _) => g,
             rustc_hir::ItemKind::Enum(_, g, _) => g,
@@ -757,6 +775,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         });
 
         if should_skip_struct.get() {
+            if name.contains("Mega") {
+                panic!("DEBUG Mega: skipped because should_skip_struct");
+            }
             return;
         }
 
@@ -772,18 +793,26 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
             false
         };
         if definitely_not_sync {
+            if name.contains("Mega") {
+                panic!("DEBUG Mega: skipped because definitely_not_sync");
+            }
             return;
         }
 
         let full_layout = match cx.layout_of(ty) {
             Ok(l) => l,
-            Err(_) => return,
+            Err(_) => {
+                if name.contains("Mega") {
+                    panic!("DEBUG Mega: skipped because layout_of failed");
+                }
+                return;
+            }
         };
         let struct_align = full_layout.align.abi.bytes();
 
         match &item.kind {
             rustc_hir::ItemKind::Struct(_, _, variant_data) => {
-                let hit_nesting_limit = analyze_variant(
+                let (hit_nesting_limit, primitives) = analyze_variant(
                     cx, item.span, None, variant_data, full_layout,
                     dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align, self.max_nesting_depth,
                 );
@@ -804,27 +833,51 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
                 let struct_name = cx.tcx.def_path_str(def_id);
 
-                // Collect field indices that are concurrent primitives
-                let field_indices: Vec<usize> = (0..variant_data.fields().len()).collect();
-                let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
+                // Asli concurrency-primitive fields — wahi list jo heuristic diagnostic
+                // ("concurrent primitives X, Y are clustered") bhi use karti hai.
+                let prim_indices: std::collections::HashSet<usize> =
+                    primitives.iter().map(|p| p.0).collect();
 
-                // Structural score: overlap percentage heuristic
-                // Based on plan: Overlap > 75% = 100, > 50% = 75, > 25% = 50, any = 25
-                let span = full_layout.size.bytes();
-                let structural_score = if span <= cache_line_size / 4 { 100 }
-                else if span <= cache_line_size / 2 { 75 }
-                else if span <= cache_line_size * 3 / 4 { 50 }
-                else { 25 };
+                // field_indices: real primitives, MINUS NeverShareable (Cell/RefCell/Rc/OnceCell)
+                // — ye fields kabhi cross-thread share ho hi nahi sakte, to na usage me count
+                // hone chahiye, na hi structural "clustering" me.
+                let field_indices: Vec<usize> = prim_indices.iter()
+                    .copied()
+                    .filter(|idx| !matches!(
+                        field_classes.get(idx),
+                        Some(mir_usage::ConcurrencyClass::NeverShareable)
+                    ))
+                    .collect();
 
-                let total_structural = structural_score + sharing.confidence_bonus();
-                let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
-                let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
+                let valid_primitives: Vec<_> = primitives.iter().filter(|p| {
+                    !matches!(field_classes.get(&p.0), Some(mir_usage::ConcurrencyClass::NeverShareable))
+                }).collect();
 
-                // Only emit LF200/LF201 if there are co-located concurrent fields
-                let has_concurrent_fields = !variant_data.fields().is_empty()
-                    && !ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized());
+
+
+                // Bug 1 fix: "co-located" hone ke liye kam se kam 2 GENUINE primitives chahiye —
+                // Use raw valid_primitives count to avoid parent-collapse false-negatives (like Mega).
+                let has_concurrent_fields = valid_primitives.len() >= 2;
 
                 if has_concurrent_fields {
+                    let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
+
+                    // Bug 3 fix: span sirf REAL primitive-fields ki absolute offsets se, poore struct-size se nahi.
+                    let concurrent_offsets: Vec<u64> = valid_primitives.iter()
+                        .map(|p| p.2)
+                        .collect();
+                    let span = concurrent_offsets.iter().max().unwrap()
+                             - concurrent_offsets.iter().min().unwrap();
+
+                    let structural_score = if span <= cache_line_size / 4 { 100 }
+                        else if span <= cache_line_size / 2 { 75 }
+                        else if span <= cache_line_size * 3 / 4 { 50 }
+                        else { 25 };
+
+                    let total_structural = structural_score + sharing.confidence_bonus();
+                    let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
+                    let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
+
                     let method_count = usage_report.methods_analyzed.len();
                     let total_accesses: u32 = usage_report.field_stats.values()
                         .map(|s| s.direct_reads + s.direct_writes)
@@ -856,7 +909,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 for (i, hir_variant) in enum_def.variants.iter().enumerate() {
                     let variant_idx = rustc_abi::VariantIdx::from_usize(i);
                     let variant_layout = full_layout.for_variant(cx, variant_idx);
-                    let hit_nesting_limit = analyze_variant(
+                    let (hit_nesting_limit, primitives) = analyze_variant(
                         cx, item.span, Some(hir_variant.ident.name.to_string()), &hir_variant.data, variant_layout,
                         dummy_args, has_generics, type_confidence_msg.clone(), cache_line_size, struct_align, self.max_nesting_depth,
                     );
@@ -876,28 +929,48 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         field_classes.insert(idx, mir_usage::classify_field_type(cx.tcx, field_ty));
                     }
 
-                    let field_indices: Vec<usize> = (0..hir_variant.data.fields().len()).collect();
-                    let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
+                    // Asli concurrency-primitive fields — wahi list jo heuristic diagnostic
+                    // ("concurrent primitives X, Y are clustered") bhi use karti hai.
+                    let prim_indices: std::collections::HashSet<usize> =
+                        primitives.iter().map(|p| p.0).collect();
 
-                    let structural_score = if struct_align >= cache_line_size {
-                        100u32
-                    } else {
-                        let span = variant_layout.size.bytes();
-                        if span <= cache_line_size / 4 { 100 }
-                        else if span <= cache_line_size / 2 { 75 }
-                        else if span <= cache_line_size * 3 / 4 { 50 }
-                        else { 25 }
-                    };
+                    let field_indices: Vec<usize> = prim_indices.iter()
+                        .copied()
+                        .filter(|idx| !matches!(
+                            field_classes.get(idx),
+                            Some(mir_usage::ConcurrencyClass::NeverShareable)
+                        ))
+                        .collect();
 
-                    let total_structural = structural_score + sharing.confidence_bonus();
-                    let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
-                    let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
+                    let valid_primitives: Vec<_> = primitives.iter().filter(|p| {
+                        !matches!(field_classes.get(&p.0), Some(mir_usage::ConcurrencyClass::NeverShareable))
+                    }).collect();
 
-                    let has_concurrent_fields = !hir_variant.data.fields().is_empty()
-                        && variant_layout.fields.count() > 0
-                        && !ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized());
+                    let has_concurrent_fields = valid_primitives.len() >= 2;
 
                     if has_concurrent_fields {
+                        let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
+
+                        // Bug 3 fix: span sirf REAL primitive-fields ki absolute offsets se, poore struct-size se nahi.
+                        let concurrent_offsets: Vec<u64> = valid_primitives.iter()
+                            .map(|p| p.2)
+                            .collect();
+                        let span = concurrent_offsets.iter().max().unwrap()
+                                 - concurrent_offsets.iter().min().unwrap();
+
+                        let structural_score = if struct_align >= cache_line_size {
+                            100u32
+                        } else {
+                            if span <= cache_line_size / 4 { 100 }
+                            else if span <= cache_line_size / 2 { 75 }
+                            else if span <= cache_line_size * 3 / 4 { 50 }
+                            else { 25 }
+                        };
+
+                        let total_structural = structural_score + sharing.confidence_bonus();
+                        let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
+                        let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
+
                         let variant_name = format!("{}::{}", cx.tcx.def_path_str(def_id), hir_variant.ident.name);
                         let method_count = usage_report.methods_analyzed.len();
                         let total_accesses: u32 = usage_report.field_stats.values()
@@ -1051,3 +1124,4 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 fn ui() {
     dylint_testing::ui_test(env!("CARGO_PKG_NAME"), "tests/ui");
 }
+

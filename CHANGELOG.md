@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.4] - 2026-06-29
+### Added
+- **Known Limitations (Wrapper-Blindness):** Documented that LF200's usage engine currently operates with intra-procedural scope, scanning only inherent implementations of warned structs. Accesses routed through wrappers (e.g., `Lock<T>`, `Arc<Hook>`) are currently missed, causing `accessed 0 times` artifacts. This forms the roadmap for v0.5.0 (Two-Phase Cross-Body Accumulation).
+
+### Fixed
+- **Single Concurrent Field False Positive:** Added a strict gate (`valid_primitives.len() >= 2`) to ensure structs with only a single concurrent primitive (e.g., `dashmap` locks) no longer trigger structural `LF200` warnings.
+- **Universal Sync Trait Filtering:** Replaced brittle hardcoded path checks with native compiler trait evaluation (`clippy_utils::ty::implements_trait(..., sync_trait)`). `!Sync` types (`Cell`, `UnsafeCell`, `Rc`) are now universally ignored as primitives, successfully resolving false positives in `parking_lot`.
+- **Accurate Span Calculation:** Structural risk scores are now calculated strictly using the `max - min` offset difference of clustered primitives, rather than penalizing the entire struct size.
+
+### Changed
+- **Stale Comment Cleanup:** Removed an outdated comment in `src/mir_usage.rs` that incorrectly stated the `hir_body_owners()` ICE fix and cross-thread detection was deferred. These features were successfully stabilized in v0.4.0.
+
 ## [0.4.3] - 2026-06-28
 ### Added
 - **Soundness Lint Promotion:** The `linefault_packed_atomic` lint (preventing `#[repr(packed)]` structs with Atomics) is now fully validated as a critical `deny`-by-default guard against hardware undefined behavior.
