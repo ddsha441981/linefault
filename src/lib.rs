@@ -740,7 +740,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
                 let mut is_padding = false;
                 let adt_def = cx.tcx.adt_def(def_id);
-                for (i, field) in adt_def.all_fields().enumerate() {
+                for (_i, field) in adt_def.all_fields().enumerate() {
                         let field_ty = cx.tcx.type_of(field.did).instantiate_identity();
                         let mut references_param = false;
                         for arg in field_ty.walk() {
@@ -836,7 +836,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 // field_indices: real primitives, MINUS NeverShareable (Cell/RefCell/Rc/OnceCell)
                 // — ye fields kabhi cross-thread share ho hi nahi sakte, to na usage me count
                 // hone chahiye, na hi structural "clustering" me.
-                let field_indices: Vec<usize> = prim_indices.iter()
+                let _field_indices: Vec<usize> = prim_indices.iter()
                     .copied()
                     .filter(|idx| !matches!(
                         field_classes.get(idx),
@@ -913,7 +913,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     let prim_indices: std::collections::HashSet<usize> =
                         primitives.iter().map(|p| p.0).collect();
 
-                    let field_indices: Vec<usize> = prim_indices.iter()
+                    let _field_indices: Vec<usize> = prim_indices.iter()
                         .copied()
                         .filter(|idx| !matches!(
                             field_classes.get(idx),
