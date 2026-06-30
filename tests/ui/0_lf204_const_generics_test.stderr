@@ -55,7 +55,7 @@ LL | |     flags: [AtomicBool; N]
 LL | | }
    | |_^
    |
-   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
+   = note: confidence raw=137.5, structural=120, usage=4, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf204)]` on by default
 

@@ -224,11 +224,11 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.3)
+## ⚠️ Known Limitations (v0.4.5)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
-1. **Intra-Crate Usage Only (v0.3.0):** LF200's usage scoring analyzes only `impl` methods defined in the *same crate* as the struct. Cross-crate and downstream access patterns are invisible. If your struct has no local `impl` methods, usage_score=0 and confidence relies entirely on structural analysis.
+1. **Downstream Usage Blindness:** LF200's usage scoring analyzes inherent `impl` methods, trait methods, and methods on structural wrappers. However, purely downstream access patterns outside the crate being compiled remain invisible.
 2. **Generics Substitution Strategy:** Generic type parameters are resolved using trait-bound-aware sizing (`Copy` → 8B, `Send/Sync` → 128B, unbounded → 128B). Const generics use declared defaults or fallback to `N=1`. While this prevents monomorphization panics and provides safe estimates, the computed offsets remain approximations — actual monomorphized layouts may differ.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
 4. **Max Nesting Depth Limit:** To prevent stack overflows and excessive compilation overhead, LineFault's recursive layout analysis truncates at a configurable nesting depth (default 10, configurable via `max_nesting_depth` in `linefault.toml`). When truncation occurs, a transparent diagnostic note is emitted.
@@ -282,7 +282,7 @@ LineFault has been extensively tested against real-world synchronization primiti
 * ✅ **lock_api** / **parking_lot**
 * ✅ **Custom Torture Suite** (14+ deep structural layouts including PhantomData, Nested Generics, and Packed Structs)
 
-**v0.3.0 MIR Usage Baselines:**
+**v0.4.5 MIR Usage Baselines:**
 
 | Codebase | Structural (v0.2) | LF200 (v0.3) | Notes |
 |---|---|---|---|

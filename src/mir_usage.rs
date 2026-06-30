@@ -728,33 +728,17 @@ fn visit_rvalue_places_typed<'tcx>(
 // Main Entry Point — Called from LateLintPass::check_item
 // ============================================================================
 
-/// Analyze all inherent impl methods of a struct for field usage patterns.
-pub fn analyze_struct_usage<'tcx>(
+/// Analyze a specific list of methods (inherent + trait + wrapper) for field usage patterns.
+pub fn analyze_struct_usage_from_methods<'tcx>(
     cx: &LateContext<'tcx>,
     struct_def_id: DefId,
+    method_def_ids: &[DefId],
 ) -> StructUsageReport {
     let tcx = cx.tcx;
     let mut report = StructUsageReport::default();
 
-    let Some(_local_def_id) = struct_def_id.as_local() else {
-        return report;
-    };
-
-    let inherent_impls = tcx.inherent_impls(struct_def_id);
-    if inherent_impls.is_empty() {
-        return report;
-    }
-
-    for impl_def_id in inherent_impls.iter() {
-        let impl_items = tcx.associated_items(*impl_def_id);
-
-        for item in impl_items.in_definition_order() {
-            if !matches!(item.kind, ty::AssocKind::Fn { .. }) {
-                continue;
-            }
-
-            let method_def_id = item.def_id;
-            let method_name = tcx.def_path_str(method_def_id);
+    for &method_def_id in method_def_ids {
+        let method_name = tcx.def_path_str(method_def_id);
 
             let body = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 tcx.optimized_mir(method_def_id)
@@ -806,7 +790,6 @@ pub fn analyze_struct_usage<'tcx>(
                 }
             }
         }
-    }
 
     report
 }
@@ -915,8 +898,18 @@ impl<'tcx> LateLintPass<'tcx> for MirUsageSpike {
             return; // All fields are Freeze, no concurrency risk
         }
 
+        let inherent_impls = cx.tcx.inherent_impls(def_id);
+        let mut methods = Vec::new();
+        for &impl_id in inherent_impls {
+            for item in cx.tcx.associated_items(impl_id).in_definition_order() {
+                if matches!(item.kind, rustc_middle::ty::AssocKind::Fn { .. }) {
+                    methods.push(item.def_id);
+                }
+            }
+        }
+
         // Run the MIR usage analysis
-        let report = analyze_struct_usage(cx, def_id);
+        let report = analyze_struct_usage_from_methods(cx, def_id, &methods);
 
         // Emit diagnostic notes with results (spike output)
         if report.field_stats.is_empty() && report.errors.is_empty() {
