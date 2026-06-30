@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.5] - 2026-07-01
+### Fixed
+- **Wrapper & Trait Blindness:** Refactored the usage engine (`analyze_struct_usage_from_methods`) and deferred usage scoring to `check_crate_post`. The engine now accurately calculates MIR usage across inherent, trait, and wrapper methods (Two-Phase Cross-Body Accumulation).
+- **OOM / Memory Exhaustion Fix:** Changed `wrapper_graph` from `Vec` to `HashSet`, preventing severe memory leaks and OOM crashes during the traversal of massive crates like `warp`.
+
 ## [0.4.4] - 2026-06-29
 ### Added
 - **Known Limitations (Wrapper-Blindness):** Documented that LF200's usage engine currently operates with intra-procedural scope, scanning only inherent implementations of warned structs. Accesses routed through wrappers (e.g., `Lock<T>`, `Arc<Hook>`) are currently missed, causing `accessed 0 times` artifacts. This forms the roadmap for v0.5.0 (Two-Phase Cross-Body Accumulation).

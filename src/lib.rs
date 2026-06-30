@@ -101,22 +101,18 @@ pub struct StructRiskInfo {
     pub struct_name: String,
     pub struct_align: u64,
     pub cache_line_size: u64,
-    pub total_accesses: u32,
-    pub method_count: usize,
-    pub loop_methods: usize,
     pub total_structural: u32,
-    pub usage_score: u64,
     pub sharing: mir_usage::SharingEvidence,
-    pub confidence: mir_usage::ConfidenceLevel,
-    pub raw_score: f64,
     pub hit_nesting_limit: bool,
-    pub has_init_once: bool,
     pub has_const_generic: bool,
+    pub valid_primitives: Vec<(usize, String, u64, rustc_span::Span, bool)>,
+    pub field_classes: std::collections::HashMap<usize, mir_usage::ConcurrencyClass>,
 }
 
 pub struct Linefault {
     pub confirmed_types: std::collections::HashMap<rustc_span::def_id::DefId, mir_usage::ConfirmedEvidence>,
     pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, StructRiskInfo>,
+    pub wrapper_graph: std::collections::HashMap<rustc_span::def_id::DefId, std::collections::HashSet<rustc_span::def_id::DefId>>,
     pub max_nesting_depth: usize,
     pub thread_local_types: std::collections::HashSet<rustc_span::def_id::DefId>,
 }
@@ -127,6 +123,7 @@ impl Default for Linefault {
         Self {
             confirmed_types: std::collections::HashMap::new(),
             risky_structs: std::collections::HashMap::new(),
+            wrapper_graph: std::collections::HashMap::new(),
             max_nesting_depth: config.max_nesting_depth,
             thread_local_types: std::collections::HashSet::new(),
         }
@@ -694,7 +691,6 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         }
 
         let arch_str = cx.tcx.sess.target.arch.to_string();
-        let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
         let cache_line_size = get_cache_line_size(&arch_str);
 
         let should_skip_struct = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -758,10 +754,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             }
                         }
                         if references_param {
-                            let (reads, writes) = usage_report.field_stats.get(&i)
-                                .map(|s| (s.direct_reads, s.direct_writes))
-                                .unwrap_or((0, 0));
-                            if reads + writes == 0 {
+                            let item_name = cx.tcx.item_name(field.did);
+                            let field_name = item_name.as_str();
+                            if field_name.contains("pad") || field_name.contains("align") {
                                 is_padding = true;
                                 break;
                             }
@@ -821,7 +816,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 // LF200/LF201: Usage-aware false sharing (v0.3.0 Phase 1)
                 // ============================================================
 
-                let usage_report = mir_usage::analyze_struct_usage(cx, def_id);
+
                 let sharing = mir_usage::detect_sharing_evidence(cx, def_id);
 
                 // Phase 2 (v0.4.1): Classify each field's concurrency type
@@ -860,8 +855,6 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 let has_concurrent_fields = valid_primitives.len() >= 2;
 
                 if has_concurrent_fields {
-                    let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
-
                     // Bug 3 fix: span sirf REAL primitive-fields ki absolute offsets se, poore struct-size se nahi.
                     let concurrent_offsets: Vec<u64> = valid_primitives.iter()
                         .map(|p| p.2)
@@ -875,33 +868,19 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         else { 25 };
 
                     let total_structural = structural_score + sharing.confidence_bonus();
-                    let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
-                    let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
 
-                    let method_count = usage_report.methods_analyzed.len();
-                    let total_accesses: u32 = usage_report.field_stats.values()
-                        .map(|s| s.direct_reads + s.direct_writes)
-                        .sum();
-                    let loop_methods: usize = usage_report.field_stats.values()
-                        .filter(|s| s.loop_body_hits > 0)
-                        .count();
-
+                    let valid_prim_cloned = valid_primitives.into_iter().cloned().collect();
                     self.risky_structs.insert(def_id, StructRiskInfo {
                         item_span: item.span,
                         struct_name,
                         struct_align,
                         cache_line_size,
-                        total_accesses,
-                        method_count,
-                        loop_methods,
                         total_structural,
-                        usage_score,
                         sharing,
-                        confidence,
-                        raw_score,
                         hit_nesting_limit,
-                        has_init_once,
                         has_const_generic: has_const_generic_estimate.get(),
+                        valid_primitives: valid_prim_cloned,
+                        field_classes: field_classes.clone(),
                     });
                 }
             }
@@ -949,8 +928,6 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     let has_concurrent_fields = valid_primitives.len() >= 2;
 
                     if has_concurrent_fields {
-                        let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &field_classes);
-
                         // Bug 3 fix: span sirf REAL primitive-fields ki absolute offsets se, poore struct-size se nahi.
                         let concurrent_offsets: Vec<u64> = valid_primitives.iter()
                             .map(|p| p.2)
@@ -968,38 +945,25 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         };
 
                         let total_structural = structural_score + sharing.confidence_bonus();
-                        let has_init_once = field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
-                        let (confidence, raw_score) = mir_usage::compute_confidence(total_structural, usage_score, has_init_once);
-
                         let variant_name = format!("{}::{}", cx.tcx.def_path_str(def_id), hir_variant.ident.name);
-                        let method_count = usage_report.methods_analyzed.len();
-                        let total_accesses: u32 = usage_report.field_stats.values()
-                            .map(|s| s.direct_reads + s.direct_writes)
-                            .sum();
-                        let loop_methods: usize = usage_report.field_stats.values()
-                            .filter(|s| s.loop_body_hits > 0)
-                            .count();
 
                         // Use a synthetic DefId key for the variant to avoid collision with the enum itself
                         // We reuse the enum's DefId since each enum only gets one entry per variant
                         // (risky_structs key is DefId, so for enums we only store the last variant — 
                         //  this is acceptable since most enums have a single hot variant)
+                        
+                        let valid_prim_cloned = valid_primitives.into_iter().cloned().collect();
                         self.risky_structs.insert(def_id, StructRiskInfo {
                             item_span: hir_variant.span,
                             struct_name: variant_name,
                             struct_align,
                             cache_line_size,
-                            total_accesses,
-                            method_count,
-                            loop_methods,
                             total_structural,
-                            usage_score,
                             sharing,
-                            confidence,
-                            raw_score,
                             hit_nesting_limit,
-                            has_init_once,
                             has_const_generic: has_const_generic_estimate.get(),
+                            valid_primitives: valid_prim_cloned,
+                            field_classes: field_classes.clone(),
                         });
                     }
                 }
@@ -1008,9 +972,42 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         }
     }
 
+    fn check_expr(&mut self, cx: &rustc_lint::LateContext<'tcx>, expr: &'tcx rustc_hir::Expr<'tcx>) {
+        let ty = cx.typeck_results().expr_ty_adjusted(expr);
+        if let rustc_middle::ty::Adt(def, _) = ty.kind() {
+            let outer_def_id = def.did();
+            let inner_ty = utils::peel_transparent_wrappers(cx.tcx, ty, 0, self.max_nesting_depth);
+            if let rustc_middle::ty::Adt(inner_def, _) = inner_ty.kind() {
+                let inner_def_id = inner_def.did();
+                if outer_def_id != inner_def_id {
+                    self.wrapper_graph.entry(outer_def_id).or_default().insert(inner_def_id);
+                }
+            }
+        }
+    }
+
     fn check_crate_post(&mut self, cx: &rustc_lint::LateContext<'tcx>) {
         let lf_config = config::LinefaultConfig::load();
         let min_confidence_level = lf_config.min_confidence_level();
+
+        let mut struct_trait_methods: std::collections::HashMap<rustc_span::def_id::DefId, Vec<rustc_span::def_id::DefId>> = std::collections::HashMap::new();
+        
+        for (&_trait_def_id, impls) in cx.tcx.all_local_trait_impls(()).iter() {
+            for &impl_local_def_id in impls {
+                let impl_def_id = impl_local_def_id.to_def_id();
+                let self_ty = cx.tcx.type_of(impl_def_id).instantiate_identity();
+                if let rustc_middle::ty::Adt(adt_def, _) = self_ty.kind() {
+                    let struct_def_id = adt_def.did();
+                    
+                    let impl_items = cx.tcx.associated_items(impl_def_id);
+                    for item in impl_items.in_definition_order() {
+                        if matches!(item.kind, rustc_middle::ty::AssocKind::Fn { .. }) {
+                            struct_trait_methods.entry(struct_def_id).or_default().push(item.def_id);
+                        }
+                    }
+                }
+            }
+        }
 
         let mut sorted_risks: Vec<_> = self.risky_structs.values().collect();
         sorted_risks.sort_by_key(|risk| (risk.item_span.lo(), risk.item_span.hi()));
@@ -1019,6 +1016,57 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
             let def_id = self.risky_structs.iter().find(|(_, r)| std::ptr::eq(*r, info)).map(|(&k, _)| k).unwrap();
             let evidence = self.confirmed_types.get(&def_id).cloned().unwrap_or_default();
             
+            let mut methods_to_analyze = Vec::new();
+            
+            // 1. Inherent methods
+            for &impl_def_id in cx.tcx.inherent_impls(def_id) {
+                for item in cx.tcx.associated_items(impl_def_id).in_definition_order() {
+                    if matches!(item.kind, rustc_middle::ty::AssocKind::Fn { .. }) {
+                        methods_to_analyze.push(item.def_id);
+                    }
+                }
+            }
+            // 2. Trait methods
+            if let Some(tm) = struct_trait_methods.get(&def_id) {
+                methods_to_analyze.extend(tm.iter().copied());
+            }
+            
+            // 3. Wrapper methods (Outer -> Inner)
+            for (&outer_id, inner_ids) in self.wrapper_graph.iter() {
+                if inner_ids.contains(&def_id) {
+                    for &impl_def_id in cx.tcx.inherent_impls(outer_id) {
+                        for item in cx.tcx.associated_items(impl_def_id).in_definition_order() {
+                            if matches!(item.kind, rustc_middle::ty::AssocKind::Fn { .. }) {
+                                methods_to_analyze.push(item.def_id);
+                            }
+                        }
+                    }
+                    if let Some(tm) = struct_trait_methods.get(&outer_id) {
+                        methods_to_analyze.extend(tm.iter().copied());
+                    }
+                }
+            }
+            
+            // Deduplicate methods just in case
+            methods_to_analyze.sort_by_key(|id| id.index);
+            methods_to_analyze.dedup();
+            
+            // Now call mir_usage
+            let usage_report = mir_usage::analyze_struct_usage_from_methods(cx, def_id, &methods_to_analyze);
+            let field_indices: Vec<usize> = info.valid_primitives.iter().map(|p| p.0).collect();
+            let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &info.field_classes);
+            
+            let has_init_once = info.field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
+            let (confidence, raw_score) = mir_usage::compute_confidence(info.total_structural, usage_score, has_init_once);
+
+            let method_count = usage_report.methods_analyzed.len();
+            let total_accesses: u32 = usage_report.field_stats.values()
+                .map(|s| s.direct_reads + s.direct_writes)
+                .sum();
+            let loop_methods: usize = usage_report.field_stats.values()
+                .filter(|s| s.loop_body_hits > 0)
+                .count();
+
             if evidence.clone_site.is_some() && evidence.spawn_site.is_some() {
                 let msg = format!("[LF202] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
@@ -1056,20 +1104,20 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         diag.note("Struct appears to be used via thread_local! — false sharing unlikely.");
                         diag.note("Known Limitation: Suppression is type-wide, not site-specific. If this type is also used outside thread_local! elsewhere, that usage won't be separately flagged.");
                     });
-                } else if info.confidence >= min_confidence_level {
+                } else if confidence >= min_confidence_level {
                     if info.has_const_generic {
                         let msg = format!(
                             "[LF204] [{}] [Const Generic Estimate] fields in `{}` may suffer from false sharing",
-                            info.confidence,
+                            confidence,
                             info.struct_name
                         );
                         clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF204, info.item_span, msg, |diag| {
                             diag.note(format!(
                                 "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
-                                info.raw_score, info.total_structural, info.usage_score, info.sharing
+                                raw_score, info.total_structural, usage_score, info.sharing
                             ));
                             diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
-                            if info.has_init_once {
+                            if has_init_once {
                                 diag.note("Field is OnceLock — write-once/read-many pattern; real contention window is minimal.");
                             }
                             if info.hit_nesting_limit {
@@ -1080,20 +1128,20 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         let msg = format!(
                             "[LF200] [{}] [Alignment: {}] fields in `{}` are co-located \
                              AND accessed {} times across {} impl methods ({} in loops)",
-                            info.confidence,
+                            confidence,
                             if info.struct_align >= info.cache_line_size { "Confirmed" } else { "Unconfirmed" },
                             info.struct_name,
-                            info.total_accesses,
-                            info.method_count,
-                            info.loop_methods,
+                            total_accesses,
+                            method_count,
+                            loop_methods,
                         );
                         clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF200, info.item_span, msg, |diag| {
                             diag.note(format!(
                                 "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
-                                info.raw_score, info.total_structural, info.usage_score, info.sharing
+                                raw_score, info.total_structural, usage_score, info.sharing
                             ));
                             diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
-                            if info.has_init_once {
+                            if has_init_once {
                                 diag.note("Field is OnceLock — write-once/read-many pattern; real contention window is minimal.");
                             }
                             if info.hit_nesting_limit {
@@ -1101,12 +1149,12 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             }
                         });
                     }
-                } else if info.usage_score == 0 && info.sharing == mir_usage::SharingEvidence::None {
+                } else if usage_score == 0 && info.sharing == mir_usage::SharingEvidence::None {
                     // Suppress
                 } else {
                     let msg = format!(
                         "[LF201] [{}] Structural false sharing hint for `{}` (usage_score={}, sharing={:?})",
-                        info.confidence, info.struct_name, info.usage_score, info.sharing,
+                        confidence, info.struct_name, usage_score, info.sharing,
                     );
                     clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF201, info.item_span, msg, |diag| {
                         diag.note("Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.");
