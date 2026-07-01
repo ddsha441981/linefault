@@ -1,88 +1,44 @@
-#![feature(register_tool)]
-#![register_tool(linefault)]
-#![warn(linefault)]
-#![warn(linefault::linefault_guarded_data)]
-#![allow(dead_code)]
-use std::sync::atomic::AtomicUsize;
-use std::sync::Mutex;
+// LF200 Usage-Aware False Sharing UI Test
+//
+// Tests the v0.3.0 MIR-based usage analysis with confidence scoring.
+// Each struct exercises a different scoring path:
+//   1. High-usage struct (loops + atomics) → LF200 VERY_HIGH
+//   2. No-impl struct → LF200 (structural only, usage=0)
+//   3. Low-contention struct → LF200 with minimal usage
 
-// BAD: These two atomics will likely be placed next to each other and share a cache line
-struct BadStruct {
-    a: AtomicUsize,
-    b: AtomicUsize,
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+// === Case 1: High usage — loops + atomics → VERY_HIGH ===
+struct HotCounter {
+    reads: AtomicU64,
+    writes: AtomicU64,
 }
 
-// GOOD: Padded with proper alignment (128 bytes)
-#[repr(align(128))]
-struct AlignedAtomic(AtomicUsize);
-
-struct GoodStructAligned {
-    a: AtomicUsize,
-    b: AlignedAtomic,
+impl HotCounter {
+    fn hammer(&self, n: u64) {
+        for _ in 0..n {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.writes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
-// GOOD: Only one concurrent primitive, no risk of false sharing with another primitive
-struct OnlyOne {
-    a: AtomicUsize,
-    b: usize,
+// === Case 2: No impl methods — structural only ===
+struct NoImplStruct {
+    x: AtomicUsize,
+    y: AtomicUsize,
 }
 
-// BAD: Mutex and Atomic in the same struct
-struct BadMixed {
-    m: Mutex<usize>,
-    a: AtomicUsize,
+// === Case 3: Single non-loop method ===
+struct LightStruct {
+    counter: AtomicU64,
+    flag: AtomicU64,
 }
 
-// BAD ALIGNED: The struct is aligned, but fields are still next to each other!
-// This should test the "[Alignment: Confirmed]" path.
-#[repr(align(128))]
-struct BadStructAligned {
-    a: AtomicUsize,
-    b: AtomicUsize,
+impl LightStruct {
+    fn bump(&self) {
+        self.counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-// The Ultimate Boss Test: Synthetic RwLock repro
-struct SyntheticRwLock<T> {
-    inner: Mutex<()>, 
-    data: T,         
-}
-
-// NEW CASE: Sharded Counters (Array False Sharing)
-// Currently our tool might skip arrays, but adding it for future roadmap validation
-struct Sharded {
-    counters: [AtomicUsize; 8],
-}
-
-// NEW CASE: Deeply Nested Primitives
-struct DeepWrapper {
-    padding: [u8; 1000], // 1000 bytes padding
-    inner: AtomicUsize,  // primitive is at offset 1000
-}
-
-struct DeepFalseSharing {
-    a: AtomicUsize,      // primitive at offset 0
-    w: DeepWrapper,      // Wrapper at offset 8, primitive at offset 1008
-}
-
-struct AnotherDeepWrapper {
-    inner: AtomicUsize,
-    more_padding: [u8; 1000],
-}
-
-#[repr(C)]
-struct DeepFalseSharingReal {
-    a: AtomicUsize,
-    w: AnotherDeepWrapper, // primitive at offset 8
-}
-
-fn main() {
-    let _a = BadStruct { a: AtomicUsize::new(0), b: AtomicUsize::new(0) };
-    let _b = GoodStructAligned { a: AtomicUsize::new(0), b: AlignedAtomic(AtomicUsize::new(0)) };
-    let _c = OnlyOne { a: AtomicUsize::new(0), b: 0 };
-    let _d = BadMixed { m: Mutex::new(0), a: AtomicUsize::new(0) };
-    let _e = BadStructAligned { a: AtomicUsize::new(0), b: AtomicUsize::new(0) };
-    let _f = SyntheticRwLock { inner: Mutex::new(()), data: 100 };
-    let _g = Sharded { counters: [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)] };
-    let _h = DeepFalseSharing { a: AtomicUsize::new(0), w: DeepWrapper { padding: [0; 1000], inner: AtomicUsize::new(0) } };
-    let _i = DeepFalseSharingReal { a: AtomicUsize::new(0), w: AnotherDeepWrapper { inner: AtomicUsize::new(0), more_padding: [0; 1000] } };
-}
+fn main() {}

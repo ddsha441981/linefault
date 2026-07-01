@@ -111,7 +111,10 @@ pub struct StructRiskInfo {
 
 pub struct Linefault {
     pub confirmed_types: std::collections::HashMap<rustc_span::def_id::DefId, mir_usage::ConfirmedEvidence>,
-    pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, StructRiskInfo>,
+    // v0.4.6 (I2): value is a Vec so a single DefId can hold multiple risky entries.
+    // Enum types push one entry per risky variant; structs push exactly one. Pehle ye
+    // plain StructRiskInfo tha, jisse multi-variant enum mein sirf aakhri variant bachta tha.
+    pub risky_structs: std::collections::HashMap<rustc_span::def_id::DefId, Vec<StructRiskInfo>>,
     pub wrapper_graph: std::collections::HashMap<rustc_span::def_id::DefId, std::collections::HashSet<rustc_span::def_id::DefId>>,
     pub max_nesting_depth: usize,
     pub thread_local_types: std::collections::HashSet<rustc_span::def_id::DefId>,
@@ -674,9 +677,6 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
     }
 
     fn check_item(&mut self, cx: &rustc_lint::LateContext<'tcx>, item: &'tcx rustc_hir::Item<'tcx>) {
-        let def_id = item.owner_id.def_id.to_def_id();
-        let name = cx.tcx.def_path_str(def_id);
-
         let hir_generics = match &item.kind {
             rustc_hir::ItemKind::Struct(_, g, _) => g,
             rustc_hir::ItemKind::Enum(_, g, _) => g,
@@ -770,9 +770,6 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
         });
 
         if should_skip_struct.get() {
-            if name.contains("Mega") {
-                panic!("DEBUG Mega: skipped because should_skip_struct");
-            }
             return;
         }
 
@@ -788,20 +785,12 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
             false
         };
         if definitely_not_sync {
-            if name.contains("Mega") {
-                panic!("DEBUG Mega: skipped because definitely_not_sync");
-            }
             return;
         }
 
         let full_layout = match cx.layout_of(ty) {
             Ok(l) => l,
-            Err(_) => {
-                if name.contains("Mega") {
-                    panic!("DEBUG Mega: skipped because layout_of failed");
-                }
-                return;
-            }
+            Err(_) => return,
         };
         let struct_align = full_layout.align.abi.bytes();
 
@@ -828,27 +817,11 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
                 let struct_name = cx.tcx.def_path_str(def_id);
 
-                // Asli concurrency-primitive fields — wahi list jo heuristic diagnostic
-                // ("concurrent primitives X, Y are clustered") bhi use karti hai.
-                let prim_indices: std::collections::HashSet<usize> =
-                    primitives.iter().map(|p| p.0).collect();
-
-                // field_indices: real primitives, MINUS NeverShareable (Cell/RefCell/Rc/OnceCell)
-                // — ye fields kabhi cross-thread share ho hi nahi sakte, to na usage me count
-                // hone chahiye, na hi structural "clustering" me.
-                let _field_indices: Vec<usize> = prim_indices.iter()
-                    .copied()
-                    .filter(|idx| !matches!(
-                        field_classes.get(idx),
-                        Some(mir_usage::ConcurrencyClass::NeverShareable)
-                    ))
-                    .collect();
-
+                // Asli concurrency-primitive fields — NeverShareable (Cell/RefCell/Rc/OnceCell)
+                // ko chhod ke, kyunki ve kabhi cross-thread share ho hi nahi sakte.
                 let valid_primitives: Vec<_> = primitives.iter().filter(|p| {
                     !matches!(field_classes.get(&p.0), Some(mir_usage::ConcurrencyClass::NeverShareable))
                 }).collect();
-
-
 
                 // Bug 1 fix: "co-located" hone ke liye kam se kam 2 GENUINE primitives chahiye —
                 // Use raw valid_primitives count to avoid parent-collapse false-negatives (like Mega).
@@ -870,7 +843,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     let total_structural = structural_score + sharing.confidence_bonus();
 
                     let valid_prim_cloned = valid_primitives.into_iter().cloned().collect();
-                    self.risky_structs.insert(def_id, StructRiskInfo {
+                    self.risky_structs.entry(def_id).or_default().push(StructRiskInfo {
                         item_span: item.span,
                         struct_name,
                         struct_align,
@@ -908,19 +881,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         field_classes.insert(idx, mir_usage::classify_field_type(cx.tcx, field_ty));
                     }
 
-                    // Asli concurrency-primitive fields — wahi list jo heuristic diagnostic
-                    // ("concurrent primitives X, Y are clustered") bhi use karti hai.
-                    let prim_indices: std::collections::HashSet<usize> =
-                        primitives.iter().map(|p| p.0).collect();
-
-                    let _field_indices: Vec<usize> = prim_indices.iter()
-                        .copied()
-                        .filter(|idx| !matches!(
-                            field_classes.get(idx),
-                            Some(mir_usage::ConcurrencyClass::NeverShareable)
-                        ))
-                        .collect();
-
+                    // Asli concurrency-primitive fields — NeverShareable ko chhod ke.
                     let valid_primitives: Vec<_> = primitives.iter().filter(|p| {
                         !matches!(field_classes.get(&p.0), Some(mir_usage::ConcurrencyClass::NeverShareable))
                     }).collect();
@@ -947,13 +908,11 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         let total_structural = structural_score + sharing.confidence_bonus();
                         let variant_name = format!("{}::{}", cx.tcx.def_path_str(def_id), hir_variant.ident.name);
 
-                        // Use a synthetic DefId key for the variant to avoid collision with the enum itself
-                        // We reuse the enum's DefId since each enum only gets one entry per variant
-                        // (risky_structs key is DefId, so for enums we only store the last variant — 
-                        //  this is acceptable since most enums have a single hot variant)
-                        
+                        // v0.4.6 (I2): har risky variant ko enum ke DefId ke Vec mein push karte
+                        // hain — pehle insert() overwrite karta tha, jisse multi-variant enum mein
+                        // sirf aakhri variant ki warning aati thi. Ab sabhi variants store hote hain.
                         let valid_prim_cloned = valid_primitives.into_iter().cloned().collect();
-                        self.risky_structs.insert(def_id, StructRiskInfo {
+                        self.risky_structs.entry(def_id).or_default().push(StructRiskInfo {
                             item_span: hir_variant.span,
                             struct_name: variant_name,
                             struct_align,
@@ -1009,11 +968,15 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
             }
         }
 
-        let mut sorted_risks: Vec<_> = self.risky_structs.values().collect();
-        sorted_risks.sort_by_key(|risk| (risk.item_span.lo(), risk.item_span.hi()));
+        // v0.4.6 (I3): flatten (def_id, info) directly — def_id pehle se haath mein hota hai,
+        // to purana O(n²) ptr::eq reverse-lookup (aur uska fragile .unwrap()) khatam ho gaya.
+        let mut sorted_risks: Vec<(rustc_span::def_id::DefId, &StructRiskInfo)> = self.risky_structs
+            .iter()
+            .flat_map(|(&d, v)| v.iter().map(move |info| (d, info)))
+            .collect();
+        sorted_risks.sort_by_key(|(_, risk)| (risk.item_span.lo(), risk.item_span.hi()));
 
-        for info in sorted_risks {
-            let def_id = self.risky_structs.iter().find(|(_, r)| std::ptr::eq(*r, info)).map(|(&k, _)| k).unwrap();
+        for (def_id, info) in sorted_risks {
             let evidence = self.confirmed_types.get(&def_id).cloned().unwrap_or_default();
             
             let mut methods_to_analyze = Vec::new();

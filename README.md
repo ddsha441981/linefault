@@ -123,7 +123,7 @@ LineFault v0.3.0 introduces **MIR-based field usage scoring** — moving beyond 
 1. **MIR Body Analysis:** Walks `optimized_mir()` of every inherent impl method to track per-field reads, writes, and atomic operations.
 2. **Loop Detection:** Uses CFG dominator-tree back-edge analysis to identify fields accessed inside loops (weighted 10x per nesting depth).
 3. **Iterator Chain Detection:** Recognizes `.iter().map().filter()` patterns in MIR as virtual loops, scoring them identically to explicit `for` loops.
-4. **Confidence Formula:** `raw = (structural_score + log₁₀(max(usage_score, 1) + 1) × 25) * [0.5 if InitOnceSync else 1.0]`, normalized to `LOW/MEDIUM/HIGH/VERY_HIGH` thresholds.
+4. **Confidence Formula:** `raw = (structural_score + log₁₀(max(usage_score, 1) + 1) × 25) * [0.5 if InitOnceSync else 1.0]`, normalized to `LOW/MEDIUM/HIGH/VERY_HIGH` via inclusive lower-bound thresholds: `[0,25) LOW`, `[25,50) MEDIUM`, `[50,75) HIGH`, `[75,∞) VERY_HIGH` *(boundaries made inclusive in v0.4.6)*.
 5. **Sharing Evidence:** Checks if the type has concurrent primitives (`!is_freeze`) to determine thread-sharing likelihood.
 
 **Example Output:**
@@ -224,7 +224,7 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.5)
+## ⚠️ Known Limitations (v0.4.6)
 
 LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
