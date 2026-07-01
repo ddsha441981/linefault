@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.6] - 2026-07-01
+### Fixed
+- **[I1] Compiler-crash landmine removed:** Deleted the three `panic!("DEBUG Mega: …")` scaffolds in `check_item` (gated on a `"Mega"` substring). Since `check_item` is not wrapped in `catch_unwind`, any user crate containing a `"Mega"` struct that hit a skip/`layout_of`-fail path would have triggered a **rustc ICE**. Now the paths early-`return` cleanly.
+- **[I2] Multi-variant enum warnings no longer lost:** `risky_structs` changed from `HashMap<DefId, StructRiskInfo>` to `HashMap<DefId, Vec<StructRiskInfo>>`. Previously each enum variant `insert`ed under the enum's `DefId`, overwriting the prior variant, so an enum with several risky variants only reported the **last** one. All risky variants are now retained and emitted. (Regression test: `tests/ui/enum_multi_variant.rs`.)
+- **[I7] `config::load()` walk-up quirk:** File discovery now keys on the **existence** of `linefault.toml`, not on `min_confidence != default`. A config that only set `max_nesting_depth` (leaving `min_confidence = "LOW"`) was previously walked past and ignored.
+
+### Changed
+- **[I3] Removed O(n²) `ptr::eq` reverse-lookup:** `check_crate_post` now flattens `(def_id, info)` directly from the map, eliminating the fragile per-item `iter().find(ptr::eq).unwrap()` scan.
+- **[I4] Dead-code cleanup:** Removed the unused `field_indices`/`prim_indices` blocks left in the struct and enum branches after the v0.4.5 scoring move to `check_crate_post` (fixes `unused variable` warnings).
+- **[I5] Confidence thresholds made inclusive:** `compute_confidence` now uses `>=` (`[0,25) LOW, [25,50) MEDIUM, [50,75) HIGH, [75,∞) VERY_HIGH`) so the boundary semantics match the doc comment; exactly `75.0` is now VERY_HIGH.
+- **[I6] Heuristic detectors documented:** Added toolchain-bump warnings above the `def_path_str`-based detectors (`is_thread_spawn`, `is_scoped_spawn`, `is_channel_send`, `is_thread_local_with`, `is_arc_clone`) and a re-verification checklist in `brain/06_config_and_testing.md`.
+
 ## [0.4.5] - 2026-07-01
 ### Fixed
 - **Wrapper & Trait Blindness:** Refactored the usage engine (`analyze_struct_usage_from_methods`) and deferred usage scoring to `check_crate_post`. The engine now accurately calculates MIR usage across inherent, trait, and wrapper methods (Two-Phase Cross-Body Accumulation).

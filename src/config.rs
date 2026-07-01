@@ -80,16 +80,19 @@ impl LinefaultConfig {
     /// current working directory (typically the workspace/crate root).
     pub fn load() -> Self {
         if let Ok(cwd) = std::env::current_dir() {
-            // Try current dir first, then parent dirs
+            // Walk up from the current dir looking for a linefault.toml.
+            // v0.4.6 (I7): decision is based on FILE EXISTENCE, not on whether
+            // min_confidence differs from its default. Pehle wale code mein agar
+            // file `min_confidence = "LOW"` (=default) set karti thi, to use "not
+            // found" maan liya jaata tha aur uska max_nesting_depth miss ho jaata.
             let mut dir = cwd.as_path();
             loop {
-                let config = Self::load_from_dir(dir);
-                if config.min_confidence != default_min_confidence() {
-                    return config;
-                }
-                // Check for Cargo.toml to identify workspace root
-                if dir.join("Cargo.toml").exists() {
+                if dir.join("linefault.toml").exists() {
                     return Self::load_from_dir(dir);
+                }
+                // Cargo.toml = workspace/crate root — yahi tak walk-up karo.
+                if dir.join("Cargo.toml").exists() {
+                    break;
                 }
                 match dir.parent() {
                     Some(parent) => dir = parent,

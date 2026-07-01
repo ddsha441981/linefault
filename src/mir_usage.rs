@@ -277,6 +277,15 @@ pub fn detect_sharing_evidence<'tcx>(
 // ============================================================================
 // Call Recognition Helpers (v0.4.0 Phase 2 & 3)
 // ============================================================================
+//
+// ⚠️ HEURISTIC PATH MATCHING (v0.4.6 I6) ⚠️
+// The detectors below (is_thread_spawn, is_scoped_spawn, is_channel_send,
+// is_thread_local_with) match against `tcx.def_path_str(..)`, which rustc treats
+// as "display-only, unstable". On a nightly/toolchain bump these strings can shift,
+// and `::send`-style suffix checks can partially match unrelated items. RE-VERIFY
+// these 5 detectors on every toolchain bump (see brain/06_config_and_testing.md).
+// Prefer the assoc-item + impl-type pattern used in `is_arc_clone` when hardening
+// any of these — it resolves through the def-id rather than the display string.
 
 /// Helper: Checks if the given def_id is `std::sync::Arc::clone` or `alloc::sync::Arc::clone`.
 pub fn is_arc_clone(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
@@ -831,9 +840,9 @@ pub fn compute_field_score(stats: &FieldUsageStats, class: ConcurrencyClass) -> 
 /// Formula from corrected plan:
 ///   raw = structural_score + log10(max(usage_score, 1) + 1) * 25
 ///   (Note: +1 inside log10 to fix edge case where usage_score=1 equals 0)
-/// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
 ///
-/// Thresholds: <25=LOW, 25-50=MEDIUM, 50-75=HIGH, >75=VERY_HIGH
+/// Thresholds (v0.4.6 I5 — inclusive lower bounds, `>=`):
+///   [0,25) = LOW, [25,50) = MEDIUM, [50,75) = HIGH, [75,∞) = VERY_HIGH
 pub fn compute_confidence(structural_score: u32, usage_score: u64, is_init_once_sync: bool) -> (ConfidenceLevel, f64) {
     // log10(max(usage_score,1) + 1) * 25 — review fix for usage_score=1 edge case
     let usage_component = (((usage_score.max(1) + 1) as f64).log10()) * 25.0;
@@ -845,11 +854,11 @@ pub fn compute_confidence(structural_score: u32, usage_score: u64, is_init_once_
 
 
 
-    let level = if raw > 75.0 {
+    let level = if raw >= 75.0 {
         ConfidenceLevel::VeryHigh
-    } else if raw > 50.0 {
+    } else if raw >= 50.0 {
         ConfidenceLevel::High
-    } else if raw > 25.0 {
+    } else if raw >= 25.0 {
         ConfidenceLevel::Medium
     } else {
         ConfidenceLevel::Low

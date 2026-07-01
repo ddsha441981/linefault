@@ -1,0 +1,60 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `Counters::reads`, `Counters::writes` are clustered (span < 128 bytes, offsets 8, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/enum_multi_variant.rs:13:1
+   |
+LL | / enum Shard {
+LL | |     // Variant 1: two hot atomics.
+LL | |     Counters {
+LL | |         reads: AtomicU64,
+...  |
+LL | |     },
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `Metrics::hits`, `Metrics::misses` are clustered (span < 128 bytes, offsets 8, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/enum_multi_variant.rs:13:1
+   |
+LL | / enum Shard {
+LL | |     // Variant 1: two hot atomics.
+LL | |     Counters {
+LL | |         reads: AtomicU64,
+...  |
+LL | |     },
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shard::Counters` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
+  --> $DIR/enum_multi_variant.rs:15:5
+   |
+LL | /     Counters {
+LL | |         reads: AtomicU64,
+LL | |         writes: AtomicU64,
+LL | |     },
+   | |_____^
+   |
+   = note: confidence raw=137.5, structural=120, usage=4, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf200)]` on by default
+
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shard::Metrics` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
+  --> $DIR/enum_multi_variant.rs:20:5
+   |
+LL | /     Metrics {
+LL | |         hits: AtomicU64,
+LL | |         misses: AtomicU64,
+LL | |     },
+   | |_____^
+   |
+   = note: confidence raw=137.5, structural=120, usage=4, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+
+warning: 4 warnings emitted
+
