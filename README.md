@@ -226,6 +226,25 @@ cd ../your-rust-project
 DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 ```
 
+### ⚠️ Applying fixes with `cargo fix` — read before you run
+
+LineFault's memory-ordering warnings (LF100/101/102) carry a `span_suggestion`. Because the
+`LIKELY`-confidence ones are tagged `MachineApplicable`, **`cargo fix` will apply them
+automatically** — it will rewrite `Ordering::SeqCst` to a weaker ordering (`Relaxed`/`Acquire`/
+`Release`/`AcqRel`) in your source. This is **not** a verified-safe transformation:
+
+- `LIKELY` means "strong *syntactic* evidence," not a proven happens-before relation. **Always
+  review the diff** `cargo fix` produces and confirm the weaker ordering fits your actual
+  synchronization before committing it.
+- `HEURISTIC` suggestions are tagged `MaybeIncorrect` and are **not** auto-applied (they show up
+  in IDEs / `--broken-code` only).
+- Where LineFault detects a store-load / SeqCst-fence protocol (seqlock, Dekker, IRIW), it caps
+  the suggestion to `HEURISTIC` on purpose, so those are never auto-downgraded.
+
+> Rule of thumb: treat a `cargo fix` ordering change like a hand-written one — it alters
+> concurrency semantics. Review it, don't rubber-stamp it. (A dedicated, safety-gated `--fix`
+> workflow with padding fixes is planned for v0.6.0.)
+
 ---
 
 ## ⚠️ Known Limitations (v0.5.0)
