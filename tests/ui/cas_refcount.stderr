@@ -1,0 +1,29 @@
+warning: [LF100] `compare_exchange` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/cas_refcount.rs:15:9
+   |
+LL | /         self.count
+LL | |             .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed)
+   | |_____________________________________________----------------___________________^
+   |                                               |
+   |                                               help: replace with `Ordering::AcqRel`: `Ordering::AcqRel`
+   |
+   = help: `compare_exchange` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HEURISTIC — CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF100] `compare_exchange_weak` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/cas_refcount.rs:22:9
+   |
+LL | /         self.count
+LL | |             .compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed)
+   | |__________________________________________________----------------___________________^
+   |                                                    |
+   |                                                    help: replace with `Ordering::AcqRel`: `Ordering::AcqRel`
+   |
+   = help: `compare_exchange_weak` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HEURISTIC — CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency
+
+warning: 2 warnings emitted
+

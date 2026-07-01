@@ -1,0 +1,42 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `lock`, `counter` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/mutex_protected.rs:10:1
+   |
+LL | / struct Shared {
+LL | |     lock: Mutex<()>,
+LL | |     counter: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
+                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [LF100] `store` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/mutex_protected.rs:19:9
+   |
+LL |         self.counter.store(1, Ordering::SeqCst);
+   |         ^^^^^^^^^^^^^^^^^^^^^^----------------^
+   |                               |
+   |                               help: replace with `Ordering::Relaxed`: `Ordering::Relaxed`
+   |
+   = help: A Mutex/RwLock guard is held across this atomic access. If this atomic is protected by that lock, `Ordering::Relaxed` is sufficient — the lock provides Acquire/Release (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: LIKELY — a lock guard is live (its scope covers this access); lock boundaries already provide ordering
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shared` are co-located AND accessed 3 times across 1 impl methods (0 in loops)
+  --> $DIR/mutex_protected.rs:10:1
+   |
+LL | / struct Shared {
+LL | |     lock: Mutex<()>,
+LL | |     counter: AtomicUsize,
+LL | | }
+   | |_^
+   |
+   = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf200)]` on by default
+
+warning: 3 warnings emitted
+
