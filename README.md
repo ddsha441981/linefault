@@ -10,7 +10,9 @@
 
 <br/>
 
-> **Built with [`cargo-dylint`](https://github.com/trailofbits/dylint), LineFault hooks directly into `rustc`'s internal memory layout engine to catch invisible performance bottlenecks *before* they hit production.**
+> **Built with [`cargo-dylint`](https://github.com/trailofbits/dylint), LineFault reads `rustc`'s computed type layout (byte offsets, alignment) and the HIR around atomic operations to flag likely cache-line false-sharing and over-strong memory orderings at compile time.**
+>
+> LineFault reports **heuristics for human review**, not proven defects. Its false-sharing lints are structural + usage-based; its memory-ordering lints are syntactic (HIR-level), not a formal happens-before proof. Treat every finding as "worth checking," not "definitely wrong."
 
 ## 📌 Table of Contents
 - [What is False Sharing?](#-what-is-false-sharing)
@@ -30,13 +32,15 @@ LineFault solves this by computing the **actual byte offsets** of your struct fi
 
 ---
 
-## 💡 Why LineFault? (The Missing Link)
+## 💡 Why LineFault?
 
-Rust's borrow checker guarantees thread **safety** (no data races), but it offers absolutely no guarantees about thread **performance**. LineFault bridges this massive blind spot:
+Rust's borrow checker guarantees thread **safety** (no data races), but says nothing about thread **performance** or whether an ordering is stronger than it needs to be. LineFault targets that gap:
 
-1. **Catches the "Silent Killer":** False sharing doesn't crash your program or fail unit tests; it just secretly halves your performance. LineFault detects this at compile-time *before* it ruins your production throughput.
-2. **Potential Performance Gains:** Padding a single heavily-contested struct can unlock a 30-40% throughput increase in high-frequency servers or game engines, saving thousands in cloud scaling costs.
-3. **Proven on Industry Titans:** LineFault has been extensively evaluated against the most heavily audited concurrent code in the ecosystem, successfully exposing architectural cache-line clustering in internal structs of `tokio`, `flume`, `rayon`, and `lock_api`. 
+1. **Surfaces a silent cost:** False sharing doesn't crash your program or fail unit tests — two independently-mutated fields sharing a cache line just add coherency traffic. LineFault points at the clusters so you can decide whether to pad them.
+2. **Points out over-strong orderings:** `SeqCst` is always correct but emits a full barrier (`lock; mfence` on x86, ~30–88 cycles depending on target). Where the surrounding code *looks like* a weaker ordering would suffice, LineFault says so — as a review hint, with an honest confidence label.
+3. **Runs on real code without crashing:** LineFault has been run across `tokio`, `crossbeam`, `dashmap`, `hashbrown`, `rust-analyzer`, `warp`, and others on nightly-2026-04-16 with **zero compiler ICEs** and no out-of-memory failures (see [Validation](#-real-world-validation) for the measured numbers). The flags it emits are structural/syntactic heuristics, not verified bugs.
+
+> **What LineFault does not do:** it does not benchmark your program, prove a speedup, or guarantee an ordering is safe to weaken. Any performance number depends entirely on your workload, contention, and hardware — measure before and after any change it suggests.
 
 ---
 
@@ -60,14 +64,18 @@ Rust's borrow checker guarantees thread **safety** (no data races), but it offer
 
 ---
 
-## 🧠 Memory Ordering Analysis (v0.2.0)
+## 🧠 Memory Ordering Analysis (recalibrated in v0.5.0)
 
-LineFault now goes beyond structural false-sharing to analyze your **Concurrency Memory Ordering**. While `Ordering::SeqCst` is safe, it emits heavy memory barriers (`lock; mfence` on x86, `dmb ish` on ARM) which can cost upwards of 30-88 cycles. LineFault statically analyzes your MIR to recommend mathematically safe, weaker orderings that execute in ~0-8 cycles.
+Beyond structural false-sharing, LineFault flags **over-strong memory orderings**. `Ordering::SeqCst` is always correct, but it emits a heavy barrier (`lock; mfence` on x86, `dmb ish` on ARM — roughly 30–88 cycles by target) where a weaker ordering would often do. LineFault points these out.
 
-**Features:**
-- **LF100 (Over-specified Atomics):** Flags `SeqCst` on basic `load`, `store`, and `swap` operations.
-- **LF101 (Pure Counters):** Detects `fetch_add`/`fetch_sub` where the return value is discarded, proving that no thread depends on the execution sequence, and recommends `Relaxed` (0 cycles).
-- **LF102 (Heavy Fences):** Flags explicit `std::sync::atomic::fence(SeqCst)` usages.
+> **Honest scope (read this first):** This analysis is **syntactic (HIR-level)**, not a formal proof. It looks at the method called, the ordering argument, and nearby code (lock guards, `spawn`/`join`, channel sends) to *guess* when a weaker ordering is likely safe. It does **not** compute a happens-before relation over MIR. Every suggestion is a **review hint**, and the confidence label tells you how much evidence backs it. When in doubt, LineFault keeps the stronger ordering and says so.
+
+**Warning codes:**
+- **LF100 (Over-specified atomics):** Flags `SeqCst` on `load`, `store`, `swap`, `compare_exchange`, and `compare_exchange_weak` where a weaker ordering (`Acquire`/`Release`/`AcqRel`) is commonly sufficient. *(CAS support added in v0.5.0.)*
+- **LF101 (Discarded counters):** Detects `fetch_add`/`fetch_sub` whose return value is discarded — a strong signal that no thread depends on the sequence — and suggests `Relaxed`.
+- **LF102 (Heavy fences):** Flags explicit `std::sync::atomic::fence(SeqCst)` usages for review (no automatic downgrade — the correct replacement is context-dependent).
+
+**Safety guard (v0.5.0):** LineFault detects store-load / SeqCst-fence protocols (seqlock, Dekker, IRIW) in the enclosing function. When one is present, it **caps confidence and prints "SeqCst may be REQUIRED here — do NOT downgrade without review,"** because these patterns genuinely rely on the full barrier. It prefers a missed optimization over an unsound suggestion.
 - **Architecture-Aware & Configurable:** Cycle estimates dynamically adjust based on your compilation target (`aarch64` vs `x86_64`) and can be manually overridden via a `~/.linefault/latency.toml` configuration file.
   
   ```toml
@@ -82,32 +90,28 @@ LineFault now goes beyond structural false-sharing to analyze your **Concurrency
   seq_cst_barrier_cycles = 30
   relaxed_cycles = 0
   ```
-- **Confidence Scoring & Estimated Gain:** Warnings provide deterministic context-based confidence scores (`HIGH`, `MEDIUM`) and calculate the exact percentage reduction in CPU barrier overhead for the suggested fix.
-- **Context-Aware Heuristics:** Analyzes AST parents to detect lock-guarded critical sections (`Mutex`, `RwLock`) or external synchronization bounds (`spawn`, `join`, channels). It automatically upgrades confidence and suggests weaker orderings when the surrounding context provides implicit synchronization.
+- **Honest confidence labels (v0.5.0):** Every suggestion carries one of three labels reflecting how much evidence supports it:
+  - `PROVEN` — reserved for a future MIR happens-before proof; **not emitted today** (kept so the vocabulary doesn't lie about what exists).
+  - `LIKELY` — a concrete syntactic signal is present: a discarded counter, a live lock guard covering the access, or a store-before-spawn / load-after-join edge.
+  - `HEURISTIC` — plausible but unproven (plain loads/stores, CAS success orderings, fences). Review before changing.
 
-**Example Catch:**
+  Prior versions stamped these as `HIGH`/`MEDIUM`, which overstated the evidence. v0.5.0 removed every hardcoded `HIGH`.
+- **Context signals:** LineFault inspects the HIR around each atomic — lock guards (`Mutex`, `RwLock`), thread `spawn`/`join`, and channel sends — to decide between `LIKELY` and `HEURISTIC`. It never claims more certainty than the surrounding syntax provides.
+- **Estimated gain:** The percentage figure in each note is the barrier-cycle reduction *for that single operation* under the configured latency table — not a whole-program speedup.
+
+**Example (discarded counter — one of the stronger signals):**
 ```rust
 // ❌ LineFault [LF101]: `fetch_add` uses SeqCst (lock; mfence, ~88 cycles) — stronger than required.
 NEXT_ID.fetch_add(1, Ordering::SeqCst);
-// = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
+// = help: Result is discarded. This counter does not appear to be read for synchronization. `Ordering::Relaxed` is likely sufficient (mov on x86_64, ~0 cycles).
 // = note: estimated gain: ~100% reduction in barrier overhead on this operation
-// = note: confidence: HIGH — no thread reads and reacts to this value
+// = note: confidence: LIKELY — the return value is discarded, so no thread reads and reacts to this value
 
-// ✅ Suggested Fix (0 cycles on x86 TSO)
+// Candidate fix (verify it fits your synchronization):
 NEXT_ID.fetch_add(1, Ordering::Relaxed);
 ```
 
-### 🌍 Real-World Validation & Case Studies
-
-During the v0.2.0 development cycle, LineFault was validated against major production codebases. This provided empirical data for our static analysis accuracy:
-
-| Codebase | False Sharing Flags | Memory Ordering (LF100/101) | Status / Notes |
-|---|---|---|---|
-| **Hashbrown** | 0 | 0 | Clean run (Highly optimized codebase; validates ~0% false positive rate) |
-| **RipDedup** | 5 | 0 | Caught false sharing clustering (`MetricsPlain`, `Counters`); Ordering optimal |
-| **Warp Terminal** | 15+ | 10+ | Flagged `store(SeqCst)` and `fetch_add` with **HIGH confidence** |
-
-**Highlight:** In Warp Terminal's `agent_sdk/driver.rs`, LineFault triggered a `HIGH confidence` warning for `SeqCst`, correctly detecting that the atomic operation was wrapped in an external synchronization scope (`spawn`/`join`), meaning global ordering is already handled natively by the thread lifecycle.
+> 🌍 **On real crates:** see the full [validation table](#-real-world-validation) (nightly-2026-04-16). In short — LineFault stays silent on lock-based or single-threaded crates (`dashmap`, `hashbrown` → 0 warnings) and fires on hand-rolled lock-free code (`tokio`, `crossbeam`), with the confidence label matched to the available evidence.
 
 ---
 
@@ -224,10 +228,11 @@ DYLINT_LIBRARY_PATH=../linefault/target/debug cargo dylint --lib linefault
 
 ---
 
-## ⚠️ Known Limitations (v0.4.6)
+## ⚠️ Known Limitations (v0.5.0)
 
-LineFault is a **structural + usage heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
+LineFault is a **structural + usage + syntactic heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
+0. **Memory ordering is syntactic, not proven:** The LF100/101/102 suggestions come from HIR pattern-matching (method name, ordering argument, nearby guards/spawns/sends), *not* a MIR happens-before proof. A `LIKELY` label means "strong syntactic evidence," not "verified safe." Never apply an ordering downgrade without understanding the synchronization yourself — especially around store-load protocols, where LineFault deliberately caps confidence and warns against downgrading. The `PROVEN` confidence tier exists in the code but is intentionally never emitted until a real MIR proof backs it.
 1. **Downstream Usage Blindness:** LF200's usage scoring analyzes inherent `impl` methods, trait methods, and methods on structural wrappers. However, purely downstream access patterns outside the crate being compiled remain invisible.
 2. **Generics Substitution Strategy:** Generic type parameters are resolved using trait-bound-aware sizing (`Copy` → 8B, `Send/Sync` → 128B, unbounded → 128B). Const generics use declared defaults or fallback to `N=1`. While this prevents monomorphization panics and provides safe estimates, the computed offsets remain approximations — actual monomorphized layouts may differ.
 3. **`repr(Rust)` Unstable Field Ordering:** For struct fields with identical alignments, the compiler determines layout order using undocumented heuristics (like size-aware grouping, e.g., `rust-lang/rust#102750`). LineFault calculates offsets based on these current rules, but the compiler explicitly reserves the right to change this logic without notice. Therefore, observed field reordering should not be treated as a stable guarantee across nightly versions. You can verify your exact build's layout using `RUSTFLAGS="-Z print-type-sizes" cargo +nightly build`.
@@ -270,24 +275,27 @@ Clippy reasons about Rust syntax and idioms.
 LineFault reasons about compiler-computed memory layouts.  
 They solve different problems.
 
-### 🛡️ Verified Against
+<a name="-real-world-validation"></a>
+### 🛡️ Real-World Validation
 
-*Last validated: Rust nightly-2026-04-16*
+*Last run: LineFault v0.5.0, Rust nightly-2026-04-16, x86_64 (128-byte cache line). Counts are `warning: [LF…]` headers from `cargo dylint --lib linefault`.*
 
-LineFault has been extensively tested against real-world synchronization primitives and complex layouts:
-* ✅ **Tokio** (WorkerMetrics, batching logic)
-* ✅ **Flume** (MPSC channels)
-* ✅ **Warp Terminal** (UI state clustering)
-* ✅ **Rayon**
-* ✅ **lock_api** / **parking_lot**
-* ✅ **Custom Torture Suite** (14+ deep structural layouts including PhantomData, Nested Generics, and Packed Structs)
+| Crate | Version | False-sharing (LF200) | Ordering (LF10x) | ICE / OOM | Peak RSS | Notes |
+|---|---|---|---|---|---|---|
+| **tokio** | git | 33 | 54 | 0 / 0 | ~413 MB | 56 of the ordering hits are CAS (`compare_exchange`/`swap`) — newly covered in v0.5.0; barrier-guard fired on 2 store-load sites |
+| **crossbeam** | 0.8.4 | 20 | 102 | 0 / 0 | — | Lock-free core; CAS + `swap` flagged; 7 machine-applicable `cargo fix` suggestions |
+| **rust-analyzer** | git | 1 | 6 | 0 / 0 | ~826 MB | Largest crate tested; no crash, no OOM |
+| **warp** (workspace) | git | 20 | 15 | 0 / 0 | ~5.8 GB | No fake `HIGH` labels; heavy but stable |
+| **dashmap** | 7.0.0-rc2 | 0 | 0 | 0 / 0 | ~148 MB | Lock-based sharding + `CachePadded` → correctly silent (no false positives) |
+| **hashbrown** | 0.17.1 | 0 | 0 | 0 / 0 | ~151 MB | Single-threaded core, no atomics → correctly silent |
+| **pulse_map** | local | 1 | 0 | 0 / 0 | ~136 MB | — |
+| **torture suite** ×2 | local | — | — | deny fires (packed_atomic), by design | — | `#[repr(packed)]` + atomic → `deny` exit 1, as intended |
 
-**v0.4.5 MIR Usage Baselines:**
-
-| Codebase | Structural (v0.2) | LF200 (v0.3) | Notes |
-|---|---|---|---|
-| **Hashbrown** | 0 | 0 | Zero false positive rate maintained |
-| **RipDedup** | 5 | 3 (AppState, LatencyHistogram, Metrics) | Reduced FP count with usage scoring |
+**What this shows (and doesn't):**
+- **Robustness:** zero `rustc` ICEs and zero OOM across all crates, including the largest (`rust-analyzer`) and heaviest (`warp`).
+- **No spraying:** crates that use locks or no atomics (`dashmap`, `hashbrown`) produce **0** ordering/false-sharing warnings — LineFault is silent when there's nothing to say.
+- **Honest labels:** across every crate above, **0** warnings carry the old `HIGH`/`MEDIUM` labels; all are `LIKELY` or `HEURISTIC` per v0.5.0.
+- These are **counts of heuristic flags**, not confirmed bugs or measured speedups. Reproduce them yourself with the command in [Installation & Usage](#-installation--usage).
 
 ---
 
