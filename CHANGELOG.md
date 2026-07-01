@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.0] - 2026-07-01
+### Theme: "Prove, Don't Guess" — Memory-Ordering Optimizer honesty pass
+The `LINEFAULT_MEMORY_ORDERING` lint previously stamped every downgrade suggestion with a hardcoded `HIGH`/`MEDIUM` confidence, overclaiming a "MIR happens-before proof" it did not actually perform. This release recalibrates every claim to what the analysis can genuinely support, adds a guard against unsound downgrades, extends coverage to CAS, and lays the machine-applicable-fix groundwork for the v0.6.0 auto-fixer. All 15 UI tests re-blessed and green.
+
+### Added
+- **[M2] Dangerous-pattern guard (`has_seqcst_barrier_protocol`):** Walks the enclosing function body to detect store-load / SeqCst-fence protocols (seqlock, Dekker, IRIW). When present, the downgrade suggestion is capped at `HEURISTIC` and carries an explicit **"SeqCst may be REQUIRED here. Do NOT downgrade without review"** note. Sound over-approximation — a missed optimization is preferred over an unsound suggestion. (Fixtures: `tests/ui/dekker.rs`.)
+- **[M5] CAS support:** `compare_exchange` and `compare_exchange_weak` are now analyzed. A SeqCst *success* ordering is flagged with an `Ordering::AcqRel` suggestion at `HEURISTIC` confidence (AcqRel typically suffices unless a cross-atomic total order is required). (Fixture: `tests/ui/cas_refcount.rs`.)
+- **[M6] `SuggestedFix` groundwork for v0.6.0 auto-fixer:** Every ordering diagnostic now emits a `span_suggestion` over the exact ordering token (`help: replace with Ordering::…`), handling both bare (`SeqCst`) and qualified (`Ordering::SeqCst`) paths. Applicability is derived from confidence — `LIKELY` → `MachineApplicable`, `HEURISTIC` → `MaybeIncorrect` — so `rustfix` will only auto-apply the provably-safe cases. Added `extern crate rustc_errors;` for `Applicability`.
+- **New UI fixtures:** `dekker`, `cas_refcount`, `mutex_protected`, `sync_ordered`, `ordering_clean` — covering the M2/M3/M4/M5 paths plus a clean-code no-warning baseline.
+
+### Changed
+- **[M1] Confidence recalibration (`enum Confidence { Proven, Likely, Heuristic }`):** Removed all hardcoded `HIGH` labels from the ordering lint. Signals are now rated honestly:
+  - LF101 discarded-counter → `LIKELY` (genuinely strong signal)
+  - Mutex-guard scope → `LIKELY` (guard liveness proven within scope)
+  - External-sync happens-before → `LIKELY` (store-before-spawn / load-after-join)
+  - Plain load/store & fence (LF102) default → `HEURISTIC`
+  - `Proven` is reserved and intentionally never emitted in v0.5.0 — it awaits a true MIR happens-before proof.
+- **[M3] Mutex-guard liveness link:** A downgrade to `Relaxed` under a held `Mutex`/`RwLock` guard is now conditioned on the guard's scope actually covering the atomic access, and labeled `LIKELY — a lock guard is live`. (Fixture: `tests/ui/mutex_protected.rs`.)
+- **[M4] Happens-before synchronization evidence:** Loads/stores adjacent to a spawn/send (store-before) or join/recv (load-after) are recognized as ordered by that synchronization edge and downgraded at `LIKELY` confidence. (Fixture: `tests/ui/sync_ordered.rs`.)
+- **Robustness:** Closure bodies inside an analyzed function now resolve types via per-owner `tcx.typeck(owner)` instead of the outer body's `typeck_results()`, avoiding a wrong-owner ICE on `expr_ty_adjusted`.
+
 ## [0.4.6] - 2026-07-01
 ### Fixed
 - **[I1] Compiler-crash landmine removed:** Deleted the three `panic!("DEBUG Mega: …")` scaffolds in `check_item` (gated on a `"Mega"` substring). Since `check_item` is not wrapped in `catch_unwind`, any user crate containing a `"Mega"` struct that hit a skip/`layout_of`-fail path would have triggered a **rustc ICE**. Now the paths early-`return` cleanly.

@@ -9,6 +9,7 @@ extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_abi;
+extern crate rustc_errors;
 
 pub mod config;
 pub mod memory_ordering;

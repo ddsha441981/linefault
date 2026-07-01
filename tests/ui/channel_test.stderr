@@ -16,22 +16,26 @@ warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than 
   --> $DIR/channel_test.rs:12:9
    |
 LL |         self.a.fetch_add(1, Ordering::SeqCst);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         ^^^^^^^^^^^^^^^^^^^^----------------^
+   |                             |
+   |                             help: replace with `Ordering::Relaxed`: `Ordering::Relaxed`
    |
    = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
    = note: estimated gain: ~100% reduction in barrier overhead on this operation
-   = note: confidence: HIGH — no thread reads and reacts to this value
+   = note: confidence: LIKELY — discarded RMW result — no thread reads and reacts to this value
    = note: `#[warn(linefault_memory_ordering)]` on by default
 
 warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
   --> $DIR/channel_test.rs:13:9
    |
 LL |         self.b.fetch_add(1, Ordering::SeqCst);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         ^^^^^^^^^^^^^^^^^^^^----------------^
+   |                             |
+   |                             help: replace with `Ordering::Relaxed`: `Ordering::Relaxed`
    |
    = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
    = note: estimated gain: ~100% reduction in barrier overhead on this operation
-   = note: confidence: HIGH — no thread reads and reacts to this value
+   = note: confidence: LIKELY — discarded RMW result — no thread reads and reacts to this value
 
 warning: [LF202] confirmed cross-thread false sharing risk in `SharedData`
   --> $DIR/channel_test.rs:5:1

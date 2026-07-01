@@ -1,0 +1,29 @@
+warning: [LF100] `store` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/dekker.rs:15:5
+   |
+LL |     FLAG0.store(true, Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^^----------------^
+   |                       |
+   |                       help: replace with `Ordering::Release`: `Ordering::Release`
+   |
+   = help: Ordering::Release sufficient for stores on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: a store-load / SeqCst-fence ordering pattern (e.g. seqlock, Dekker, or IRIW) is present in this scope — SeqCst may be REQUIRED here. Do NOT downgrade without review.
+   = note: confidence: HEURISTIC — cross-thread load might require SeqCst if globally synchronized
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF100] `load` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/dekker.rs:16:6
+   |
+LL |     !FLAG1.load(Ordering::SeqCst)
+   |      ^^^^^^^^^^^----------------^
+   |                 |
+   |                 help: replace with `Ordering::Acquire`: `Ordering::Acquire`
+   |
+   = help: Ordering::Acquire sufficient for loads on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: a store-load / SeqCst-fence ordering pattern (e.g. seqlock, Dekker, or IRIW) is present in this scope — SeqCst may be REQUIRED here. Do NOT downgrade without review.
+   = note: confidence: HEURISTIC — cross-thread store might require SeqCst if globally synchronized
+
+warning: 2 warnings emitted
+

@@ -4,6 +4,45 @@ use rustc_hir::{ExprKind, QPath};
 use clippy_utils::diagnostics::span_lint_and_then;
 use serde::Deserialize;
 
+/// Evidence level backing an ordering-downgrade suggestion.
+///
+/// v0.5.0 (M1): purana pass har jagah hardcoded `"HIGH"` bolta tha — jabki neeche
+/// wali analysis loose syntactic heuristics thi. Ye enum honesty enforce karta hai:
+/// - `Proven`    — MIR/data-flow evidence (v0.5.0 Phase 1+ ke baad hi milega; abhi emit nahi hota)
+/// - `Likely`    — strong syntactic signal (e.g. discarded RMW result)
+/// - `Heuristic` — proximity/scope guess (mutex-scope, external-sync, plain load/store default)
+///
+/// v0.6.0 auto-fixer sirf `Proven`/`Likely` ko `MachineApplicable` banayega; `Heuristic`
+/// hamesha review-only rahega.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confidence {
+    #[allow(dead_code)] // reserved: emitted only once MIR proof lands (Phase 1)
+    Proven,
+    Likely,
+    Heuristic,
+}
+
+impl Confidence {
+    fn label(self) -> &'static str {
+        match self {
+            Confidence::Proven => "PROVEN",
+            Confidence::Likely => "LIKELY",
+            Confidence::Heuristic => "HEURISTIC",
+        }
+    }
+
+    /// M6 (v0.6.0 groundwork): how safely can `cargo fix` apply this suggestion?
+    /// Only evidence-backed levels (`Proven`/`Likely`) are machine-applicable; `Heuristic`
+    /// suggestions are review-only. The M2 barrier guard forces `Heuristic`, so seqlock/
+    /// Dekker patterns can never be auto-downgraded.
+    fn applicability(self) -> rustc_errors::Applicability {
+        match self {
+            Confidence::Proven | Confidence::Likely => rustc_errors::Applicability::MachineApplicable,
+            Confidence::Heuristic => rustc_errors::Applicability::MaybeIncorrect,
+        }
+    }
+}
+
 #[derive(Deserialize, Clone)]
 struct ArchLatency {
     seqcst_cycles: u32,
@@ -101,7 +140,9 @@ impl<'tcx> LateLintPass<'tcx> for MemoryOrdering {
                                                 if reduction > 0 {
                                                     diag.note(format!("estimated gain: ~{}% reduction in barrier overhead", reduction));
                                                 }
-                                                diag.note("confidence: HIGH — explicit global fences are often unnecessary and bottleneck performance.");
+                                                // M1/M2: fences ko downgrade karna inherently uncertain hai —
+                                                // ek lone SeqCst fence aksar seqlock/Dekker protocol ka hissa hota hai.
+                                                diag.note(format!("confidence: {} — a lone SeqCst fence may anchor a store-load protocol; verify nothing depends on its global ordering before weakening.", Confidence::Heuristic.label()));
                                             }
                                         );
                                     }
@@ -118,15 +159,26 @@ impl<'tcx> LateLintPass<'tcx> for MemoryOrdering {
 
         let method_name = method.ident.name.as_str();
 
-        // CAS operations (compare_exchange) have subtle success/failure orderings, so we skip them for now
-        let is_target = matches!(method_name,
+        // M5: CAS (`compare_exchange`, `compare_exchange_weak`) ke DO ordering args hote hain:
+        // `(current, new, success, failure)`. Baaki ops (`store`/`load`/`swap`/`fetch_*`) ka
+        // ordering last arg hota hai. Yahan decide karte hain (a) ye target op hai kya, aur
+        // (b) kaunsa arg SeqCst-check karna hai.
+        let is_cas = matches!(method_name, "compare_exchange" | "compare_exchange_weak");
+        let is_simple = matches!(method_name,
             "fetch_add" | "fetch_sub" | "fetch_or" | "fetch_and" |
             "fetch_xor" | "store" | "load" | "swap"
         );
-        if !is_target { return; }
+        if !is_cas && !is_simple { return; }
 
-        // The ordering is typically the last argument
-        let Some(ordering_arg) = args.last() else { return };
+        // Simple ops → ordering last arg. CAS → success ordering = args[len-2] (failure last).
+        let ordering_arg = if is_cas {
+            let n = args.len();
+            if n < 2 { return; }
+            &args[n - 2]
+        } else {
+            let Some(a) = args.last() else { return };
+            a
+        };
 
         let ExprKind::Path(QPath::Resolved(_, path)) = ordering_arg.kind else { return };
         let rustc_hir::def::Res::Def(_, def_id) = path.res else { return };
@@ -134,47 +186,110 @@ impl<'tcx> LateLintPass<'tcx> for MemoryOrdering {
         if !cx.tcx.def_path_str(def_id).ends_with("SeqCst") { return; }
 
         let is_ignored = matches!(parent, rustc_hir::Node::Stmt(stmt) if matches!(stmt.kind, rustc_hir::StmtKind::Semi(_)));
-        let under_mutex = is_under_mutex_scope(cx, expr.hir_id);
-        let has_sync = has_external_synchronization(cx, expr.hir_id);
+        // M3: guard ka live-range iss atomic ko cover karta hai? (sirf existence nahi)
+        let mutex_live = mutex_guard_live_at(cx, expr.hir_id, expr.span);
+        // M4: iss atomic pe happens-before edge ordered hai? (store-before-spawn / load-after-join)
+        let sync_ordered = external_sync_orders(cx, expr.hir_id, method_name, expr.span);
 
-        let (code, advice, confidence) = if is_ignored && method_name.starts_with("fetch_") {
+        // M1/M3/M4: har branch (Confidence, reason) deta hai.
+        // - mutex_live / sync_ordered ab `Likely` deserve karte hain kyunki hum evidence
+        //   (live-range / happens-before ordering) establish karte hain, sirf proximity nahi.
+        // - Jahan ordering establish NAHI hoti, wahan hum external-sync ka andha claim NAHI
+        //   karte — default Heuristic branch pe gir jaate hain.
+        let (code, advice, confidence, reason) = if is_cas {
+            // M5: CAS ki success ordering SeqCst hai. AcqRel aksar sufficient hota hai
+            // (success side pe Acquire+Release semantics). Kabhi Relaxed auto-suggest nahi
+            // karte — CAS aksar lock-free publish/claim protocol hota hai, isliye conservative.
+            (
+                "LF100",
+                format!("`{}` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required ({} on {}, ~{} cycles).", method_name, rel_inst, arch, rel_cyc),
+                Confidence::Heuristic,
+                "CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency"
+            )
+        } else if is_ignored && method_name.starts_with("fetch_") {
             (
                 "LF101",
                 format!("Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
-                "HIGH — no thread reads and reacts to this value"
+                Confidence::Likely,
+                "discarded RMW result — no thread reads and reacts to this value"
             )
-        } else if under_mutex {
+        } else if mutex_live {
             (
                 "LF100",
-                format!("Operation is under a Mutex/RwLock scope. `Ordering::Relaxed` is typically sufficient because the lock guarantees synchronization ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
-                "HIGH — mutex lock/unlock already provides Acquire/Release barriers"
+                format!("A Mutex/RwLock guard is held across this atomic access. If this atomic is protected by that lock, `Ordering::Relaxed` is sufficient — the lock provides Acquire/Release ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
+                Confidence::Likely,
+                "a lock guard is live (its scope covers this access); lock boundaries already provide ordering"
             )
-        } else if has_sync {
+        } else if sync_ordered {
+            let (adv, why) = if method_name == "load" {
+                ("`Ordering::Acquire` is sufficient: this load is ordered after a join/recv, which already provides a happens-before edge", "load happens-after a join/recv synchronization point")
+            } else {
+                ("`Ordering::Release` is sufficient: this store is ordered before a spawn/send, which already provides a happens-before edge", "store happens-before a spawn/send synchronization point")
+            };
             (
                 "LF100",
-                format!("Operation is bracketed by external synchronization (spawn/join/channel). `Ordering::Release` or `Acquire` is sufficient because the synchronization provides happens-before ordering ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
-                "HIGH — external synchronization handles global ordering"
+                format!("{} ({} on {}, ~{} cycles).", adv, rel_inst, arch, rel_cyc),
+                Confidence::Likely,
+                why
             )
         } else {
-            let (base_advice, conf) = match method_name {
+            let (base_advice, reason) = match method_name {
                 "store" => if is_aarch64 {
-                    ("Ordering::Release sufficient for stores (~8 cycles `stlr` vs ~30 cycles `dmb ish`)", "MEDIUM — cross-thread load might require SeqCst if globally synchronized")
+                    ("Ordering::Release sufficient for stores (~8 cycles `stlr` vs ~30 cycles `dmb ish`)", "cross-thread load might require SeqCst if globally synchronized")
                 } else {
-                    ("Ordering::Release sufficient for stores on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "MEDIUM — cross-thread load might require SeqCst if globally synchronized")
+                    ("Ordering::Release sufficient for stores on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "cross-thread load might require SeqCst if globally synchronized")
                 },
                 "load"  => if is_aarch64 {
-                    ("Ordering::Acquire sufficient for loads (~8 cycles `ldar` vs ~30 cycles `dmb ish`)", "MEDIUM — cross-thread store might require SeqCst if globally synchronized")
+                    ("Ordering::Acquire sufficient for loads (~8 cycles `ldar` vs ~30 cycles `dmb ish`)", "cross-thread store might require SeqCst if globally synchronized")
                 } else {
-                    ("Ordering::Acquire sufficient for loads on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "MEDIUM — cross-thread store might require SeqCst if globally synchronized")
+                    ("Ordering::Acquire sufficient for loads on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "cross-thread store might require SeqCst if globally synchronized")
                 },
-                _       => ("Ordering::AcqRel or Ordering::Relaxed may be sufficient", "MEDIUM — verify no global ordering dependency"),
+                _       => ("Ordering::AcqRel or Ordering::Relaxed may be sufficient", "verify no global ordering dependency"),
             };
-            ("LF100", base_advice.to_string(), conf)
+            ("LF100", base_advice.to_string(), Confidence::Heuristic, reason)
         };
+
+        // M2: store-load / fence ordering protocol (seqlock, Dekker, IRIW) is genuinely
+        // SeqCst-dependent. Agar aisa pattern iss scope mein dikhe to downgrade khatarnaak hai —
+        // confidence ko Heuristic pe cap karo aur explicit warning note lagao (kabhi
+        // MachineApplicable nahi banega v0.6.0 mein).
+        let barrier_protocol = has_seqcst_barrier_protocol(cx, expr.hir_id);
+        let confidence = if barrier_protocol { Confidence::Heuristic } else { confidence };
 
         let reduction = if seq_cyc > 0 && seq_cyc > rel_cyc {
             ((seq_cyc - rel_cyc) as f64 / seq_cyc as f64 * 100.0) as u32
         } else { 0 };
+
+        // M6 (v0.6.0 groundwork): concrete replacement ordering + exact token span.
+        // Ye woh weaker ordering hai jo upar wali branch imply karti hai.
+        let suggested_ordering = if is_cas {
+            "AcqRel"
+        } else if is_ignored && method_name.starts_with("fetch_") {
+            "Relaxed"
+        } else if mutex_live {
+            "Relaxed"
+        } else if sync_ordered {
+            if method_name == "load" { "Acquire" } else { "Release" }
+        } else {
+            match method_name {
+                "store" => "Release",
+                "load" => "Acquire",
+                _ => "Relaxed",
+            }
+        };
+        // `Ordering::SeqCst` (qualified) → prefix rakho; bare `SeqCst` → bare replacement.
+        // `path` upar ordering_arg se aata hai; iske segments se decide karte hain.
+        let replacement = if path.segments.len() > 1 {
+            let prefix: Vec<&str> = path.segments[..path.segments.len() - 1]
+                .iter()
+                .map(|s| s.ident.as_str())
+                .collect();
+            format!("{}::{}", prefix.join("::"), suggested_ordering)
+        } else {
+            suggested_ordering.to_string()
+        };
+        let fix_span = ordering_arg.span;
+        let fix_applicability = confidence.applicability();
 
         span_lint_and_then(
             cx,
@@ -186,19 +301,64 @@ impl<'tcx> LateLintPass<'tcx> for MemoryOrdering {
                 if reduction > 0 {
                     diag.note(format!("estimated gain: ~{}% reduction in barrier overhead on this operation", reduction));
                 }
-                diag.note(format!("confidence: {}", confidence));
+                if barrier_protocol {
+                    diag.note("a store-load / SeqCst-fence ordering pattern (e.g. seqlock, Dekker, or IRIW) is present in this scope — SeqCst may be REQUIRED here. Do NOT downgrade without review.");
+                }
+                diag.note(format!("confidence: {} — {}", confidence.label(), reason));
+                // M6: structured, machine-consumable fix. v0.6.0 auto-fixer isi ko apply karega.
+                // Applicability confidence se derive hoti hai — Heuristic = MaybeIncorrect
+                // (cargo fix auto-apply nahi karega), Likely/Proven = MachineApplicable.
+                diag.span_suggestion(
+                    fix_span,
+                    format!("replace with `Ordering::{}`", suggested_ordering),
+                    replacement,
+                    fix_applicability,
+                );
             }
         );
     }
 }
 
-fn is_under_mutex_scope(cx: &LateContext<'_>, start_hir_id: rustc_hir::HirId) -> bool {    for (_, node) in cx.tcx.hir_parent_iter(start_hir_id) {
+/// M3: Is a Mutex/RwLock guard *live* at this atomic access — i.e. does a guard binding's
+/// scope actually cover the access?
+///
+/// The old `is_under_mutex_scope` returned true if *any* guard-typed binding existed in an
+/// ancestor block, even one declared textually *after* the atomic (not yet locked) — that
+/// over-claims. Here we additionally require the guard's `let` binding to appear **before**
+/// the atomic in program order. Since a guard drops at the end of its block, a guard bound
+/// earlier in the same or an enclosing block is provably still held at the access.
+///
+/// This does NOT prove the guard protects *this specific* atomic (that needs MIR alias
+/// analysis — future work), so it earns `Likely`, not `Proven`.
+fn mutex_guard_live_at(
+    cx: &LateContext<'_>,
+    start_hir_id: rustc_hir::HirId,
+    atomic_span: rustc_span::Span,
+) -> bool {
+    fn is_guard_ty(ty_str: &str) -> bool {
+        ty_str.contains("MutexGuard")
+            || ty_str.contains("RwLockGuard")
+            || ty_str.contains("RwLockReadGuard")
+            || ty_str.contains("RwLockWriteGuard")
+    }
+
+    for (_, node) in cx.tcx.hir_parent_iter(start_hir_id) {
         if let rustc_hir::Node::Block(block) = node {
             for stmt in block.stmts {
-                if let Some(ty) = cx.typeck_results().node_type_opt(stmt.hir_id) {
-                    let ty_str = ty.to_string();
-                    if ty_str.contains("MutexGuard") || ty_str.contains("RwLockGuard") || ty_str.contains("RwLockReadGuard") || ty_str.contains("RwLockWriteGuard") {
-                        return true;
+                if let rustc_hir::StmtKind::Let(local) = stmt.kind {
+                    // Guard binding must be established BEFORE the atomic access (program order).
+                    if local.span.lo() >= atomic_span.lo() {
+                        continue;
+                    }
+                    // Type of the bound pattern; falls back to the initializer's type.
+                    let ty_opt = cx
+                        .typeck_results()
+                        .node_type_opt(local.pat.hir_id)
+                        .or_else(|| local.init.and_then(|e| cx.typeck_results().expr_ty_opt(e)));
+                    if let Some(ty) = ty_opt {
+                        if is_guard_ty(&ty.to_string()) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -210,23 +370,166 @@ fn is_under_mutex_scope(cx: &LateContext<'_>, start_hir_id: rustc_hir::HirId) ->
     false
 }
 
-fn has_external_synchronization(cx: &LateContext<'_>, start_hir_id: rustc_hir::HirId) -> bool {
-    use rustc_hir::intravisit::{Visitor, walk_expr, walk_stmt};
-    
-    struct SyncVisitor { found: bool }
-    impl<'tcx> Visitor<'tcx> for SyncVisitor {
+/// M4: Does an external synchronization point establish a happens-before edge that *orders*
+/// this specific atomic access?
+///
+/// The old `has_external_synchronization` returned true if a `spawn`/`join`/`send`/`recv`
+/// appeared *anywhere* in an ancestor block — even after the access, or unrelated to it.
+/// That over-claims. Here we require a directional ordering in program order:
+///   - a **store** is safe at `Release` if a `spawn`/`send` occurs **after** it
+///     (the store is published to the spawned/receiving thread), and
+///   - a **load** is safe at `Acquire` if a `join`/`recv` occurs **before** it
+///     (the load observes what the joined/sending thread produced).
+/// When no such ordering exists we return false (no blind downgrade).
+///
+/// Directional, not alias-proven, so it earns `Likely`, not `Proven`.
+fn external_sync_orders(
+    cx: &LateContext<'_>,
+    start_hir_id: rustc_hir::HirId,
+    method_name: &str,
+    atomic_span: rustc_span::Span,
+) -> bool {
+    use rustc_hir::intravisit::{Visitor, walk_expr};
+
+    // Which sync direction matters for this op?
+    // store → needs a later publish (spawn/send); load → needs an earlier acquire (join/recv).
+    let (want_before, want_after): (&[&str], &[&str]) = match method_name {
+        "store" => (&[], &["spawn", "send"]),
+        "load" => (&["join", "recv"], &[]),
+        _ => return false, // swap/fetch_* : ambiguous direction, stay Heuristic
+    };
+
+    struct SyncVisitor<'a> {
+        atomic_span: rustc_span::Span,
+        want_before: &'a [&'a str],
+        want_after: &'a [&'a str],
+        found: bool,
+    }
+    impl<'a, 'tcx> Visitor<'tcx> for SyncVisitor<'a> {
         fn visit_expr(&mut self, ex: &'tcx rustc_hir::Expr<'tcx>) {
-            if let rustc_hir::ExprKind::MethodCall(path, ..) = ex.kind {
-                let name = path.ident.as_str();
-                if name == "spawn" || name == "join" || name == "send" || name == "recv" {
+            let name = match ex.kind {
+                rustc_hir::ExprKind::MethodCall(seg, ..) => Some(seg.ident.name),
+                rustc_hir::ExprKind::Call(callee, _) => {
+                    if let rustc_hir::ExprKind::Path(rustc_hir::QPath::Resolved(_, p)) = callee.kind {
+                        p.segments.last().map(|s| s.ident.name)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(name) = name {
+                let n = name.as_str();
+                // sync BEFORE the atomic (its span ends before the access begins)
+                if self.want_before.contains(&n) && ex.span.hi() <= self.atomic_span.lo() {
+                    self.found = true;
+                }
+                // sync AFTER the atomic (its span begins after the access ends)
+                if self.want_after.contains(&n) && ex.span.lo() >= self.atomic_span.hi() {
                     self.found = true;
                 }
             }
-            if let rustc_hir::ExprKind::Call(callee, _) = ex.kind {
-                if let rustc_hir::ExprKind::Path(rustc_hir::QPath::Resolved(_, path)) = callee.kind {
-                    if let Some(seg) = path.segments.last() {
-                        if seg.ident.as_str() == "spawn" {
-                            self.found = true;
+            walk_expr(self, ex);
+        }
+    }
+
+    // Walk the enclosing function body once.
+    for (_, node) in cx.tcx.hir_parent_iter(start_hir_id) {
+        let body_id = match node {
+            rustc_hir::Node::Item(item) => {
+                if let rustc_hir::ItemKind::Fn { body, .. } = item.kind { Some(body) } else { None }
+            }
+            rustc_hir::Node::ImplItem(ii) => {
+                if let rustc_hir::ImplItemKind::Fn(_, body) = ii.kind { Some(body) } else { None }
+            }
+            rustc_hir::Node::TraitItem(ti) => {
+                if let rustc_hir::TraitItemKind::Fn(_, rustc_hir::TraitFn::Provided(body)) = ti.kind {
+                    Some(body)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(body_id) = body_id {
+            let body = cx.tcx.hir_body(body_id);
+            let mut v = SyncVisitor { atomic_span, want_before, want_after, found: false };
+            walk_expr(&mut v, body.value);
+            return v.found;
+        }
+        if matches!(node, rustc_hir::Node::Item(_)) {
+            break;
+        }
+    }
+    false
+}
+
+/// M2: Detects whether the enclosing function contains a store-load / SeqCst-fence
+/// ordering *protocol* — the class of patterns (seqlock, Dekker/Peterson, IRIW) that
+/// genuinely rely on SeqCst's single total order and MUST NOT be blindly downgraded.
+///
+/// Sound over-approximation: we prefer to *suppress* a downgrade (miss an optimization)
+/// over suggesting an unsound one. We flag the scope if either:
+///   (a) a `fence(SeqCst)` / `compiler_fence(SeqCst)` appears in it (protocol anchor), or
+///   (b) there is at least one atomic `store` AND at least one atomic `load` on
+///       *textually distinct* receivers (the store-buffering / Dekker shape — one thread
+///       stores its flag then loads the other's).
+/// A single atomic used only via load OR only via store (a plain counter) does not trip this.
+fn has_seqcst_barrier_protocol(cx: &LateContext<'_>, start_hir_id: rustc_hir::HirId) -> bool {
+    use rustc_hir::intravisit::{Visitor, walk_expr};
+
+    struct ProtocolVisitor<'a, 'tcx> {
+        cx: &'a LateContext<'tcx>,
+        fence: bool,
+        stores: Vec<String>,
+        loads: Vec<String>,
+    }
+    impl<'a, 'tcx> ProtocolVisitor<'a, 'tcx> {
+        fn recv_snippet(&self, recv: &rustc_hir::Expr<'_>) -> String {
+            self.cx
+                .tcx
+                .sess
+                .source_map()
+                .span_to_snippet(recv.span)
+                .unwrap_or_default()
+        }
+    }
+    impl<'a, 'tcx> Visitor<'tcx> for ProtocolVisitor<'a, 'tcx> {
+        fn visit_expr(&mut self, ex: &'tcx rustc_hir::Expr<'tcx>) {
+            // (a) fence anchors
+            if let ExprKind::Call(callee, _) = ex.kind {
+                if let ExprKind::Path(ref qpath) = callee.kind {
+                    if let Some(def_id) =
+                        self.cx.typeck_results().qpath_res(qpath, callee.hir_id).opt_def_id()
+                    {
+                        let p = self.cx.tcx.def_path_str(def_id);
+                        if p.ends_with("atomic::fence") || p.ends_with("atomic::compiler_fence") {
+                            self.fence = true;
+                        }
+                    }
+                }
+            }
+            // (b) atomic store / load receivers
+            if let ExprKind::MethodCall(method, recv, _, _) = ex.kind {
+                let name = method.ident.name.as_str();
+                if name == "store" || name == "load" {
+                    // Confirm the receiver is actually an atomic, not an unrelated `.load()`.
+                    // Fetch typeck results per-owner so walking into a closure body (which has
+                    // its own typeck table) never trips the wrong-owner assertion / panics.
+                    let owner = recv.hir_id.owner.def_id;
+                    let is_atomic = self
+                        .cx
+                        .tcx
+                        .typeck(owner)
+                        .expr_ty_adjusted(recv)
+                        .to_string()
+                        .contains("Atomic");
+                    if is_atomic {
+                        let snip = self.recv_snippet(recv);
+                        if name == "store" {
+                            self.stores.push(snip);
+                        } else {
+                            self.loads.push(snip);
                         }
                     }
                 }
@@ -235,19 +538,43 @@ fn has_external_synchronization(cx: &LateContext<'_>, start_hir_id: rustc_hir::H
         }
     }
 
+    // Find the enclosing body (function) and walk it once.
     for (_, node) in cx.tcx.hir_parent_iter(start_hir_id) {
-        if let rustc_hir::Node::Block(block) = node {
-            for stmt in block.stmts {
-                let mut v = SyncVisitor { found: false };
-                walk_stmt(&mut v, stmt);
-                if v.found {
+        let body_id = match node {
+            rustc_hir::Node::Item(item) => {
+                if let rustc_hir::ItemKind::Fn { body, .. } = item.kind { Some(body) } else { None }
+            }
+            rustc_hir::Node::ImplItem(ii) => {
+                if let rustc_hir::ImplItemKind::Fn(_, body) = ii.kind { Some(body) } else { None }
+            }
+            rustc_hir::Node::TraitItem(ti) => {
+                if let rustc_hir::TraitItemKind::Fn(_, rustc_hir::TraitFn::Provided(body)) = ti.kind {
+                    Some(body)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(body_id) = body_id {
+            let body = cx.tcx.hir_body(body_id);
+            let mut v = ProtocolVisitor { cx, fence: false, stores: Vec::new(), loads: Vec::new() };
+            walk_expr(&mut v, body.value);
+            if v.fence {
+                return true;
+            }
+            // store-load on distinct receivers → Dekker/store-buffering shape.
+            for s in &v.stores {
+                if v.loads.iter().any(|l| l != s) {
                     return true;
                 }
             }
+            return false;
         }
-        if let rustc_hir::Node::Item(_) = node {
+        if matches!(node, rustc_hir::Node::Item(_)) {
             break;
         }
     }
     false
 }
+
