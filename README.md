@@ -164,7 +164,7 @@ max_nesting_depth = 10
 | `HIGH` | Only show HIGH and VERY_HIGH |
 | `VERY_HIGH` | Only show VERY_HIGH (strictest) |
 
-**Automatic suppression:** Even without a config file, LF200 warnings are suppressed when `usage_score == 0` AND `SharingEvidence == None` (the struct has no concurrent primitives and no usage).
+**Automatic suppression:** Even without a config file, a low-confidence structural hint is suppressed when `usage_score == 0` (a risky struct with no proven intra-crate access is pure structural noise). *(Corrected in v0.5.1: the guard previously also required `SharingEvidence == None`, but a risky struct is always non-`Freeze` so its evidence is always at least `Possible` — the `None` condition never held and zero-usage hints leaked through. Confirmed cross-thread evidence is handled separately via LF202/LF203.)*
 
 ---
 
@@ -181,7 +181,9 @@ LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal 
 1. It scans for calls to `Arc::clone` and extracts the target generic `T`.
 2. It scans for closures passed into thread-spawning APIs (`spawn`) or cross-thread channel sends (`tx.send`).
 3. It analyzes the closure's `upvar_tys()` or the channel message type to trace if the `Arc<T>` or a raw reference `&T` was moved across the thread boundary.
-4. If a struct matches both structural false-sharing conditions and cross-thread movement, the engine upgrades the confidence to CRITICAL/HIGH, bypassing all lower-bound usage thresholds.
+4. If a struct matches both structural false-sharing conditions and cross-thread movement, the engine fires LF202/LF203 regardless of the usage thresholds that gate LF200.
+
+> **Confidence honesty (v0.5.1):** LF202/LF203 previously stamped a hardcoded `[Confidence: HIGH]`. They now emit the engine's **computed** `ConfidenceLevel` (`LOW`/`MEDIUM`/`HIGH`/`VERY_HIGH`) plus a `confidence raw=…, structural=…, usage=…` note — the same vocabulary as LF200/LF204. The `[Thread-Sharing: Confirmed (…)]` tag still marks the genuinely proven cross-thread edge; only the invented confidence number was corrected.
 
 ---
 
@@ -247,7 +249,7 @@ automatically** — it will rewrite `Ordering::SeqCst` to a weaker ordering (`Re
 
 ---
 
-## ⚠️ Known Limitations (v0.5.0)
+## ⚠️ Known Limitations (v0.5.1)
 
 LineFault is a **structural + usage + syntactic heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
