@@ -292,18 +292,37 @@ pub fn detect_sharing_evidence<'tcx>(
 // any of these — it resolves through the def-id rather than the display string.
 
 /// Helper: Checks if the given def_id is `std::sync::Arc::clone` or `alloc::sync::Arc::clone`.
-pub fn is_arc_clone(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+///
+/// `generic_args` is the call's substitution list (`ty::FnDef(_, generic_args)`); `generic_args[0]`
+/// is the `Self` type of the clone. It is needed for the v0.5.3 (F8) trait-lowered form below.
+pub fn is_arc_clone<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, generic_args: ty::GenericArgsRef<'tcx>) -> bool {
     let path = tcx.def_path_str(def_id);
     if path == "alloc::sync::Arc::<T, A>::clone" || path == "alloc::sync::Arc::<T>::clone" || path == "std::sync::Arc::<T>::clone" {
         return true;
     }
-    
-    // Robust check via associated item
+
+    // Robust check via associated item (inherent `impl Arc { fn clone }`).
     if let Some(assoc) = tcx.opt_associated_item(def_id) {
         if assoc.name().as_str() == "clone" {
             if let Some(impl_did) = assoc.impl_container(tcx) {
                 let impl_ty = tcx.type_of(impl_did).instantiate_identity();
                 if let ty::Adt(adt_def, _) = impl_ty.kind() {
+                    let struct_path = tcx.def_path_str(adt_def.did());
+                    if struct_path == "alloc::sync::Arc" || struct_path == "std::sync::Arc" {
+                        return true;
+                    }
+                }
+            }
+
+            // v0.5.3 (F8): trait-lowered clone. On this toolchain `Arc::clone(&x)` and `x.clone()`
+            // lower in `optimized_mir` to the TRAIT method `std::clone::Clone::clone`, with the
+            // `Self` type (`= Arc<T>`) in `generic_args[0]`. For a trait-method def-id
+            // `impl_container()` is `None`, so the branch above bails — decide Arc-ness directly
+            // from the `Self` type instead. Extraction is unchanged: the call-site peels the `Arc`
+            // layer via `peel_transparent_wrappers`, so both the inherent (`args[0] = T`) and trait
+            // (`args[0] = Arc<T>`) forms converge to the same inner `T`.
+            if let Some(self_ty) = generic_args.get(0).and_then(|a| a.as_type()) {
+                if let ty::Adt(adt_def, _) = self_ty.kind() {
                     let struct_path = tcx.def_path_str(adt_def.did());
                     if struct_path == "alloc::sync::Arc" || struct_path == "std::sync::Arc" {
                         return true;
@@ -326,8 +345,23 @@ pub fn is_thread_spawn(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
 }
 
 /// Helper: Detects scoped thread spawns.
+///
+/// v0.5.3 (F9): the PRIMARY anchor is now the OUTER scope entry (`std::thread::scope`, etc.), not
+/// the inner `Scope::spawn`. The spike (`plan/spike_f8_f9_root_cause.md`) proved `Scope::spawn` is
+/// inlined out of `optimized_mir` in optimized builds (opt-level dependent, no single inner anchor
+/// survives both modes), whereas the outer `scope` call survives at EVERY opt level. By capture
+/// propagation the risky struct is already in the outer `|s| {…}` closure's upvars (a superset of
+/// every inner spawned closure's captures), so the existing upvar extraction at the call-site Just
+/// Works. The old inner-`Scope::spawn` matches are kept too — harmless, and they still fire in
+/// debug/L2 builds where the inner call survives.
 pub fn is_scoped_spawn(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     let path = tcx.def_path_str(def_id);
+    // Outer scope entries (robust — survive every opt level).
+    path.contains("std::thread::scope") ||
+    path.contains("crossbeam_utils::thread::scope") ||
+    path.contains("crossbeam::thread::scope") ||
+    path.contains("rayon::scope") ||          // also covers rayon::scope_fifo
+    // Inner Scope::spawn anchors (kept for debug/L2 where they survive; harmless otherwise).
     path.contains("std::thread::Scope::spawn") ||
     path.contains("crossbeam_utils::thread::Scope::spawn") ||
     path.contains("rayon::Scope::spawn") ||

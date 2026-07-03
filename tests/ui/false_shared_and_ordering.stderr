@@ -38,7 +38,7 @@ LL |             d2.b.fetch_add(1, Ordering::SeqCst);
    = note: estimated gain: ~100% reduction in barrier overhead on this operation
    = note: confidence: LIKELY — discarded RMW result — no thread reads and reacts to this value
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `FalseShared` are co-located AND accessed 0 times across 70 impl methods (0 in loops)
+warning: [LF202] confirmed cross-thread false sharing risk in `FalseShared`
   --> $DIR/false_shared_and_ordering.rs:5:1
    |
 LL | / struct FalseShared {
@@ -48,9 +48,25 @@ LL | |     // dono same cache line pe hain — LineFault v1 yahi flag karta hai
 LL | | }
    | |_^
    |
-   = note: confidence raw=127.5, structural=120, usage=0, sharing=Possible
-   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
-   = note: `#[warn(linefault_lf200)]` on by default
+note: cloned into an `Arc` here
+  --> $DIR/false_shared_and_ordering.rs:18:19
+   |
+LL |     let d2 = data.clone();
+   |                   ^^^^^^^
+note: and moved into a spawned thread here
+  --> $DIR/false_shared_and_ordering.rs:26:14
+   |
+LL |       let t2 = thread::spawn(move || {
+   |  ______________^
+LL | |         for _ in 0..10_000_000 {
+LL | |             d2.b.fetch_add(1, Ordering::SeqCst);
+LL | |         }
+LL | |     });
+   | |______^
+   = help: fields share a cache line and are accessed from different threads — consider #[repr(align(128))] or padding
+   = note: [Thread-Sharing: Confirmed (Arc + spawn)] [Confidence: VERY_HIGH]
+   = note: confidence raw=127.5, structural=120, usage=0
+   = note: `#[warn(linefault_lf202)]` on by default
 
 warning: 4 warnings emitted
 

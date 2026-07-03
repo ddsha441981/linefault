@@ -591,7 +591,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 if let ty::FnDef(fn_def_id, generic_args) = fn_ty.kind() {
                     
                     // 1. Arc::clone detection
-                    if mir_usage::is_arc_clone(tcx, *fn_def_id) {
+                    if mir_usage::is_arc_clone(tcx, *fn_def_id, generic_args) {
                         if let Some(t) = generic_args.get(0).and_then(|a| a.as_type()) {
                             let inner_ty = utils::peel_transparent_wrappers(tcx, t, 0, self.max_nesting_depth);
                             if let ty::Adt(adt_def, _) = inner_ty.kind() {

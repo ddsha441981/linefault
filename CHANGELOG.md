@@ -2,6 +2,40 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.3] - 2026-07-03
+### Theme: "Cross-thread evidence detection" — revive dead LF202 Arc+spawn (F8) and LF203 scoped (F9)
+Two of the engine's headline "confirmed cross-thread sharing" lints were silently dead on this
+toolchain: `Arc::clone` + `thread::spawn` and `thread::scope` captures fell through to the weaker
+structural LF200 instead of firing LF202/LF203. Both were false-negatives rooted in how the code
+lowers in `optimized_mir` (spike: `plan/spike_f8_f9_root_cause.md`). This release revives both with
+small, detection-only fixes. Behavioral change is real-world: Arc-shared and scoped-thread risky
+structs now correctly surface as confirmed cross-thread. All 18 UI tests green.
+
+### Fixed
+- **[F8] LF202 "Arc + spawn" now fires on the common Arc-clone idiom:** On this toolchain both
+  `Arc::clone(&x)` and `x.clone()` lower to the **trait** method `std::clone::Clone::clone` with
+  `Self = Arc<T>` in `generic_args[0]`. `is_arc_clone` failed both its checks — the inherent-path
+  string never matched, and `impl_container()` returns `None` for a trait method, so the robust
+  branch bailed. `clone_site` was never recorded and the LF202 Arc+spawn gate never tripped. The
+  detector now also accepts the `clone` call when `generic_args[0]` is an `Arc` ADT (detection-only;
+  extraction is unchanged because `peel_transparent_wrappers` already strips the `Arc` layer, so the
+  inherent and trait forms converge to the same inner type). (New fixture: `tests/ui/arc_spawn.rs`
+  → LF202; existing `tests/ui/false_shared_and_ordering.rs` correctly upgraded LF200 → LF202.)
+- **[F9] LF203 "scoped reference capture" now fires across all opt levels:** The detector anchored on
+  the inner `Scope::spawn`, which the MIR inliner removes from `optimized_mir` in optimized builds
+  (opt-level dependent — it survives at debug/L2 but is inlined out at `-O`/L3+). No single inner
+  anchor works in both modes. The detector now anchors on the **outer** `std::thread::scope` call
+  (plus `crossbeam(_utils)::thread::scope` and `rayon::scope`), which survives at every opt level;
+  by capture propagation the risky struct already sits in the outer closure's upvars, so the existing
+  upvar extraction is reused unchanged. Old inner-`Scope::spawn` matches are retained (harmless).
+  (New fixture: `tests/ui/scoped_capture.rs` → LF203.)
+
+  > **Heuristic caveat:** anchoring on the outer `scope` flags any risky struct captured into the
+  > scope closure, even if it is not actually moved into a spawned thread. Accepted for v0.5.3 — a
+  > targeted re-run on crossbeam and rayon (both scope-heavy) produced **zero** spurious LF203, so the
+  > false-positive risk did not materialize. An inner-spawn requirement would reintroduce opt-level
+  > fragility, so it is deliberately avoided.
+
 ## [0.5.2] - 2026-07-03
 ### Theme: "Scoring consistency" — enum/struct structural-score unify + read-score truncation decision
 A geometry-focused follow-up to v0.5.1. Two audit findings on the structural scoring path: the
