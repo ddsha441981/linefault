@@ -7,9 +7,8 @@ LL | |     pub b: AtomicU64,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
    = note: `#[warn(linefault)]` on by default
 
 warning: [LF202] confirmed cross-thread false sharing risk in `Counters`
@@ -33,10 +32,17 @@ LL | /     std::thread::spawn(move || {
 LL | |         c2.bump();
 LL | |     });
    | |______^
-   = help: fields share a cache line and are accessed from different threads — consider #[repr(align(128))] or padding
+   = help: fields share a cache line and are accessed from different threads — pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: a, b
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: [Thread-Sharing: Confirmed (Arc + spawn)] [Confidence: VERY_HIGH]
    = note: confidence raw=131.9, structural=120, usage=2
    = note: `#[warn(linefault_lf202)]` on by default
+help: wrap `a` in `CachePadded` to give it its own cache line
+   |
+LL -     pub a: AtomicU64,
+LL +     pub a: crossbeam_utils::CachePadded<AtomicU64>,
+   |
 
 warning: 2 warnings emitted
 
