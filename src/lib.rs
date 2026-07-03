@@ -897,14 +897,14 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         let span = concurrent_offsets.iter().max().unwrap()
                                  - concurrent_offsets.iter().min().unwrap();
 
-                        let structural_score = if struct_align >= cache_line_size {
-                            100u32
-                        } else {
-                            if span <= cache_line_size / 4 { 100 }
+                        // F3 (v0.5.2): pehle yahan ek extra `struct_align >= cache_line_size => 100`
+                        // shortcut tha jo struct path (upar) mein nahi. Wo v0.4.3 "alignment decouple"
+                        // (aligned-struct ka +100 inflation hataya) ka contradiction tha — enum branch
+                        // mein stale reh gaya. Ab struct path jaisa plain span-ladder.
+                        let structural_score = if span <= cache_line_size / 4 { 100 }
                             else if span <= cache_line_size / 2 { 75 }
                             else if span <= cache_line_size * 3 / 4 { 50 }
-                            else { 25 }
-                        };
+                            else { 25 };
 
                         let total_structural = structural_score + sharing.confidence_bonus();
                         let variant_name = format!("{}::{}", cx.tcx.def_path_str(def_id), hir_variant.ident.name);

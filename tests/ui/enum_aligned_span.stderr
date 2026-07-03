@@ -1,0 +1,16 @@
+warning: [LF200] [HIGH] [Alignment: Confirmed] fields in `Wide::Pair` are co-located AND accessed 2 times across 1 impl methods (2 in loops)
+  --> $DIR/enum_aligned_span.rs:19:5
+   |
+LL | /     Pair {
+LL | |         head: AtomicU64,
+LL | |         _pad: [u8; 120],
+LL | |         tail: AtomicU64,
+LL | |     },
+   | |_____^
+   |
+   = note: confidence raw=56.9, structural=45, usage=2, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf200)]` on by default
+
+warning: 1 warning emitted
+
