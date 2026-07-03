@@ -630,7 +630,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     if mir_usage::is_scoped_spawn(tcx, *fn_def_id) {
                         if let Some(closure_arg) = args.get(1).or_else(|| args.first()) {
                             let closure_ty = closure_arg.node.ty(mir_body, tcx);
-                            if let ty::Closure(_, closure_args) = closure_ty.kind() {
+                            if let ty::Closure(closure_def_id, closure_args) = closure_ty.kind() {
                                 let upvars = closure_args.as_closure().upvar_tys();
                                 for upvar_ty in upvars {
                                     let mut inner_ty = upvar_ty;
@@ -647,6 +647,29 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                                     }
                                     if let ty::Adt(adt_def, _) = inner_ty.kind() {
                                         self.confirmed_types.entry(adt_def.did()).or_default().scoped_ref_site = Some(*fn_span);
+                                    }
+                                }
+
+                                // v0.5.4: RFC 2229 disjoint field captures. When the scoped closure
+                                // touches individual fields (`shared.reads.fetch_add(..)`) instead of
+                                // the whole struct (a method call on `&shared`), the upvar above is the
+                                // FIELD type (`&AtomicU64`) — never a `risky_structs` key — so the loop
+                                // above misses the owning struct and LF203 silently falls through to
+                                // LF200. The capture PLACE still roots at the parent local, so its
+                                // `base_ty` names the owning struct regardless of projection. Register
+                                // that. (Harmless for whole-struct captures: `base_ty` == the struct,
+                                // already handled above; recording an extra non-risky base is a no-op
+                                // since emission only consults `risky_structs`.) See
+                                // `plan/spike_lf203_disjoint_capture.md`.
+                                if let Some(local_closure_id) = closure_def_id.as_local() {
+                                    for cap in tcx.closure_captures(local_closure_id) {
+                                        let mut base_ty = cap.place.base_ty;
+                                        if let ty::Ref(_, peeled, _) = base_ty.kind() {
+                                            base_ty = *peeled;
+                                        }
+                                        if let ty::Adt(adt_def, _) = base_ty.kind() {
+                                            self.confirmed_types.entry(adt_def.did()).or_default().scoped_ref_site = Some(*fn_span);
+                                        }
                                     }
                                 }
                             }
