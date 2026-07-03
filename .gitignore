@@ -1,4 +1,7 @@
 /target
 /dummy/target
-/target
 /images*.py
+
+# Scratch / debug artifacts (F5, v0.5.1) — keep the repo root clean
+/*.txt
+/test_*.rs

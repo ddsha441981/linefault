@@ -52,7 +52,8 @@ note: sent across a thread boundary via channel here
 LL |     let _ = tx.send(data);
    |                ^^^^^^^^^^
    = help: fields share a cache line and are accessed from different threads — consider #[repr(align(128))] or padding
-   = note: [Confidence: HIGH] [Thread-Sharing: Confirmed (channel send)]
+   = note: [Thread-Sharing: Confirmed (channel send)] [Confidence: VERY_HIGH]
+   = note: confidence raw=131.9, structural=120, usage=2
    = note: `#[warn(linefault_lf202)]` on by default
 
 warning: 4 warnings emitted

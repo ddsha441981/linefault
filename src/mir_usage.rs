@@ -234,6 +234,10 @@ impl SharingEvidence {
         match self {
             Self::None => 0,
             Self::Possible => 20,
+            // NOTE (F2, v0.5.1): currently unreachable. `detect_sharing_evidence` only ever
+            // returns None/Possible; Confirmed cross-thread evidence is scored separately via
+            // `confirmed_types` → LF202/203. This arm is retained for future wiring — do NOT
+            // route Confirmed through both paths or the +50 will be double-counted.
             Self::Confirmed => 50,
         }
     }
@@ -241,14 +245,14 @@ impl SharingEvidence {
 
 /// Detect sharing evidence for a struct type.
 ///
-/// Checks (in order):
-/// 1. Does the type implement Send + Sync? → Possible
-/// 2. Is the type used inside Arc<T>? → Possible (at minimum)
-/// 3. Is Arc<T> cloned + moved into spawn/channel? → Confirmed
+/// This function ONLY distinguishes Freeze vs non-Freeze for the structural bonus:
+///   - Freeze (no atomics/UnsafeCell)     → None
+///   - non-Freeze (concurrency primitive) → Possible
 ///
-/// Note: Full Confirmed detection requires MIR scan of the whole crate.
-/// For Phase 1, we do Send+Sync check (query-safe, proven in spike) and
-/// Arc<T> heuristic via type name scanning.
+/// It intentionally never returns `Confirmed`. Confirmed cross-thread evidence
+/// (Arc::clone + spawn / channel send / scoped capture) is detected separately in
+/// `check_body` via `confirmed_types` and drives LF202/203 directly — see the
+/// `confidence_bonus` NOTE. Do not add Confirmed here or the +50 will double-count.
 pub fn detect_sharing_evidence<'tcx>(
     cx: &LateContext<'tcx>,
     struct_def_id: DefId,
