@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.4] - 2026-07-03
+### Theme: LF203 scoped capture — fire on disjoint field captures (RFC 2229)
+v0.5.3 revived LF203, but its fix (and fixture) only covered scoped closures that capture the
+**whole struct** — e.g. a method call `stats.tick()` on `&stats`. When the scoped closure instead
+touches **individual fields** (`shared.reads.fetch_add(..)`), Rust edition ≥ 2021 **RFC 2229
+disjoint closure captures** make the outer `thread::scope` closure capture `&shared.reads` and
+`&shared.writes` *separately* (each `&AtomicU64`) — the owning struct never appears in the closure's
+`upvar_tys()`, so LF203 silently fell through to LF200 again. The v0.5.3 fixture used a method call
+and therefore masked this (the more common) form. Found post-merge via an honest hand-written test;
+full analysis in `plan/spike_lf203_disjoint_capture.md`.
+
+### Fixed
+- **[LF203] Scoped capture now fires on disjoint field captures:** In addition to the existing
+  `upvar_tys()` scan, the scoped-thread extraction now walks the closure's capture *places*
+  (`tcx.closure_captures`) and resolves each place's `base_ty` (the root captured local) back to the
+  owning struct. A `Field` projection (`shared.reads`) therefore still traces to `Shared`, keying
+  `scoped_ref_site` on the risky struct's `DefId` rather than the bare field type. Whole-struct
+  captures are unaffected (`base_ty` already names the struct), and recording an extra non-risky base
+  is a no-op since emission only consults `risky_structs`. External re-run (crossbeam) shows no
+  false-positive blowup (still 0 LF203 — its scope closures capture non-clustered plumbing types).
+  (New fixture: `tests/ui/scoped_field_capture.rs` → LF203 on field-access capture; the method-call
+  form `tests/ui/scoped_capture.rs` continues to pass. 19 UI tests green.)
+
 ## [0.5.3] - 2026-07-03
 ### Theme: "Cross-thread evidence detection" — revive dead LF202 Arc+spawn (F8) and LF203 scoped (F9)
 Two of the engine's headline "confirmed cross-thread sharing" lints were silently dead on this

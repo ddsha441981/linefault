@@ -178,7 +178,7 @@ LineFault v0.4.0 completes the engine with **cross-thread data flow analysis**, 
 
 **New Warning Codes:**
 - **LF202 (Arc + Spawn - CRITICAL):** Fired when a struct with structural risk is definitively cloned via `Arc::clone<T>` and subsequently captured inside a thread boundary (`std::thread::spawn`, `tokio::spawn`, or `rayon::spawn`).
-- **LF203 (Scoped Spawn - HIGH):** Fired when a struct is captured by reference (`&T`) inside a scoped thread (`std::thread::scope`, `crossbeam::scope`), proving concurrent access without the need for an `Arc`.
+- **LF203 (Scoped Spawn - HIGH):** Fired when a struct is captured by reference (`&T`) inside a scoped thread (`std::thread::scope`, `crossbeam::scope`), proving concurrent access without the need for an `Arc`. *(v0.5.4: also fires when the closure captures individual **fields** (`shared.reads`) rather than the whole struct — see the disjoint-capture note below.)*
 
 **How It Works:**
 LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal across all function bodies in your crate:
@@ -194,6 +194,8 @@ LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal 
 > - **LF203 scoped** — the detector anchored on the inner `Scope::spawn`, which is inlined out of `optimized_mir` in optimized builds. It now anchors on the **outer `std::thread::scope`** call (present at every opt level; the captured struct rides the outer closure's upvars via capture propagation).
 >
 > Both were false-negatives, not false-positives. See `brain/versions/v0.5.3.md` for the MIR spike and the F9 outer-scope heuristic caveat.
+
+> **Disjoint field captures (v0.5.4):** the v0.5.3 LF203 revive only covered scoped closures that capture the **whole struct** (e.g. a method call `stats.tick()` on `&stats`). When the closure instead touches **individual fields** (`shared.reads.fetch_add(..)`), Rust edition ≥ 2021 **RFC 2229 disjoint closure captures** make the outer `thread::scope` closure capture `&shared.reads` / `&shared.writes` *separately* — the owning struct never appears in `upvar_tys()`, so LF203 fell back to LF200. The scoped extraction now also walks the closure's capture **places** (`tcx.closure_captures`) and resolves each place's `base_ty` (the root captured local) back to the owning struct, so a field capture still traces to it. Whole-struct captures are unaffected, and an external re-run (crossbeam) shows no false-positive change. See `plan/spike_lf203_disjoint_capture.md`.
 
 ---
 
@@ -259,7 +261,7 @@ automatically** — it will rewrite `Ordering::SeqCst` to a weaker ordering (`Re
 
 ---
 
-## ⚠️ Known Limitations (v0.5.3)
+## ⚠️ Known Limitations (v0.5.4)
 
 LineFault is a **structural + usage + syntactic heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
