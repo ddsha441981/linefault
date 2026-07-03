@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.2] - 2026-07-03
+### Theme: "Scoring consistency" — enum/struct structural-score unify + read-score truncation decision
+A geometry-focused follow-up to v0.5.1. Two audit findings on the structural scoring path: the
+enum-variant score diverged from the struct score, and the integer truncation in the per-field
+usage score was undocumented. Behavioral change is confined to aligned enums (LF200/LF201 on
+`#[repr(align(N))]` enums with a wide field span now score by the span-ladder, not a flat 100);
+F4 is a documentation-only decision with no behavioral change. All 16 UI tests green.
+
+### Changed
+- **[F3] Enum structural score now matches the struct span-ladder:** The enum-variant path had an
+  extra leading `if struct_align >= cache_line_size { 100 }` shortcut that the struct path did not.
+  That shortcut was a leftover contradicting v0.4.3's "alignment decouple" (which removed the
+  aligned-struct `+100` inflation from the struct path but missed the enum branch). An aligned enum
+  whose concurrent atomics are actually *far apart* (wide span, low real false-sharing risk) was
+  still scored a maximal `100`. The enum path now uses the same plain span-ladder as the struct
+  path, so structural score reflects actual field span regardless of container alignment.
+  (New regression fixture: `tests/ui/enum_aligned_span.rs` — a `#[repr(C, align(128))]` enum with
+  ~120-byte span now scores `structural=45` instead of the buggy `120`.)
+
+### Documented
+- **[F4] Per-field read-score truncation-to-0 is intentional (keep-as-is):** `compute_field_score`
+  casts `(base * loop_factor * discount)` to `u64`, flooring any sub-1.0 score to `0`. A read-only
+  field accessed < 10 times outside any loop (`base = reads * 0.1 < 1.0`) therefore scores `0`.
+  This is a second, deliberate floor on top of the `0.1x` read-discount — cold read-only access is
+  low-signal on x86 TSO, and the loop factor rescues hot read-only fields. Documented in-code as an
+  intentional design floor (no behavioral change); a future f64/round-based fix is deferred as it
+  interacts with the v0.5.1 F2 `usage_score == 0` suppression path.
+
 ## [0.5.1] - 2026-07-03
 ### Theme: "Confidence honesty" — false-sharing engine (LF202/LF203) confidence + suppression fixes
 A follow-through on v0.5.0's honesty pass, now applied to the **false-sharing** engine. v0.5.0

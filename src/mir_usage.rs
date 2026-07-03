@@ -837,6 +837,15 @@ pub fn compute_field_score(stats: &FieldUsageStats, class: ConcurrencyClass) -> 
     };
     // Apply ConcurrencyClass discount (NeverShareable=0, InitOnceSync=0.5, Normal=1.0)
     let discount = class.discount();
+    // F4 (v0.5.2, decision: keep-as-is + document): the `as u64` cast floors any
+    // sub-1.0 score to 0. A read-only field accessed < 10 times outside any loop
+    // (base = reads * 0.1 < 1.0) therefore scores 0 *by design* — cold read-only
+    // access is low-signal (reads keep cache lines Shared on x86 TSO; no invalidation).
+    // Inside a loop the *10 / *100 loop_factor rescues it, so hot read-only fields still
+    // score. This is a second, intentional floor on top of the 0.1x read-discount, NOT a
+    // bug. If read-heavy false-negatives ever become a real problem, switch to f64 scoring
+    // end-to-end or `.round()` in a dedicated release (interacts with the F2 usage==0
+    // suppression path — verify together). See plan/planv0.5.1_and_v0.5.2.md Phase B1.
     (base * loop_factor * discount) as u64
 }
 

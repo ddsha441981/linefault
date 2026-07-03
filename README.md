@@ -166,6 +166,10 @@ max_nesting_depth = 10
 
 **Automatic suppression:** Even without a config file, a low-confidence structural hint is suppressed when `usage_score == 0` (a risky struct with no proven intra-crate access is pure structural noise). *(Corrected in v0.5.1: the guard previously also required `SharingEvidence == None`, but a risky struct is always non-`Freeze` so its evidence is always at least `Possible` — the `None` condition never held and zero-usage hints leaked through. Confirmed cross-thread evidence is handled separately via LF202/LF203.)*
 
+> **Scoring consistency (v0.5.2):**
+> - **Structural score is now identical for enums and structs.** The enum-variant path previously carried a stale `align >= cache_line ⇒ 100` shortcut that the struct path had already dropped in v0.4.3's alignment-decoupling. An aligned enum (`#[repr(align(N))]`) whose concurrent atomics are actually *far apart* was over-scored a maximal `100`; both paths now score purely by field **span**, so alignment no longer inflates structural risk regardless of container kind.
+> - **Read-score truncation is intentional and documented.** A read-only field accessed `< 10` times *outside any loop* scores `0` (`reads × 0.1 < 1.0`, floored by integer cast) — cold read-only access is low-signal on x86 TSO, and the loop factor rescues hot read-only fields. This is by design, not a missed access.
+
 ---
 
 ## 🕵️ Cross-Thread Data Flow Tracking (v0.4.0)
@@ -249,7 +253,7 @@ automatically** — it will rewrite `Ordering::SeqCst` to a weaker ordering (`Re
 
 ---
 
-## ⚠️ Known Limitations (v0.5.1)
+## ⚠️ Known Limitations (v0.5.2)
 
 LineFault is a **structural + usage + syntactic heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
@@ -287,7 +291,7 @@ LineFault is a **structural + usage + syntactic heuristic**, not a strict semant
 
 **Status Notes & Future Work:**
 * ✅ **Const Generics (v0.4.3):** Fully supported. Const generic parameters are resolved via `tcx.const_param_default()` with a safe `N=1` fallback. Structs like `Bucket<N>` and `[AtomicUsize; N]` are now analyzed without monomorphization panics.
-* ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout.
+* ✅ **Enums:** Fully supported. LineFault analyzes each enum variant independently, accurately calculating byte offsets by accounting for the enum's tag (discriminant) size and memory layout. *(v0.5.2: enum structural scoring now uses the same span-ladder as structs — an aligned enum with a wide field span is no longer over-scored.)*
 * ❌ **Unions:** Permanently unsupported. All fields in a union overlap at the exact same byte offset (`0`). Modifying multiple fields concurrently in a union is inherently a Data Race/Undefined Behavior, making cache-line false sharing irrelevant.
 
 ### 🤔 Why not Clippy?
