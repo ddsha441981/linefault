@@ -1037,7 +1037,8 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                     diag.span_note(evidence.clone_site.unwrap(), "cloned into an `Arc` here");
                     diag.span_note(evidence.spawn_site.unwrap(), "and moved into a spawned thread here");
                     diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
-                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (Arc + spawn)]");
+                    diag.note(format!("[Thread-Sharing: Confirmed (Arc + spawn)] [Confidence: {}]", confidence));
+                    diag.note(format!("confidence raw={:.1}, structural={}, usage={}", raw_score, info.total_structural, usage_score));
                     if info.hit_nesting_limit {
                         diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
                     }
@@ -1047,7 +1048,8 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
                     diag.span_note(channel_span, "sent across a thread boundary via channel here");
                     diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
-                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (channel send)]");
+                    diag.note(format!("[Thread-Sharing: Confirmed (channel send)] [Confidence: {}]", confidence));
+                    diag.note(format!("confidence raw={:.1}, structural={}, usage={}", raw_score, info.total_structural, usage_score));
                     if info.hit_nesting_limit {
                         diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
                     }
@@ -1056,7 +1058,8 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 let msg = format!("[LF203] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF203, info.item_span, msg, |diag| {
                     diag.span_note(scoped_span, "captured by reference in a scoped thread here");
-                    diag.note("[Confidence: HIGH] [Thread-Sharing: Confirmed (scoped reference capture)]");
+                    diag.note(format!("[Thread-Sharing: Confirmed (scoped reference capture)] [Confidence: {}]", confidence));
+                    diag.note(format!("confidence raw={:.1}, structural={}, usage={}", raw_score, info.total_structural, usage_score));
                     if info.hit_nesting_limit {
                         diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
                     }
@@ -1113,8 +1116,13 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             }
                         });
                     }
-                } else if usage_score == 0 && info.sharing == mir_usage::SharingEvidence::None {
-                    // Suppress
+                } else if usage_score == 0 {
+                    // Suppress: no proven intra-crate access at all → pure structural noise.
+                    // (F2 fix v0.5.1: earlier this also required `sharing == None`, but a risky
+                    // struct is always non-Freeze ⇒ `sharing` is always `Possible`, so that arm
+                    // never triggered and zero-usage structs leaked LF201. Confirmed cross-thread
+                    // evidence is handled earlier via LF202/203, so anything reaching here has no
+                    // such evidence — suppressing on usage_score == 0 alone is safe.)
                 } else {
                     let msg = format!(
                         "[LF201] [{}] Structural false sharing hint for `{}` (usage_score={}, sharing={:?})",

@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.1] - 2026-07-03
+### Theme: "Confidence honesty" — false-sharing engine (LF202/LF203) confidence + suppression fixes
+A follow-through on v0.5.0's honesty pass, now applied to the **false-sharing** engine. v0.5.0
+removed the hardcoded `HIGH` confidence from the memory-ordering lint, but the same overclaim
+survived in LF202/LF203. This release makes those two lints report their *computed* confidence,
+fixes a dead suppression branch that leaked zero-usage structural noise as LF201, and clears
+scratch files from the repo root. Behavioral change is confined to the LF202/LF203 note text;
+all 15 UI tests re-blessed and green.
+
+### Changed
+- **[F1] LF202/LF203 report computed confidence instead of hardcoded `HIGH`:** All three
+  confirmed-sharing branches (Arc + spawn, channel send, scoped reference capture) previously
+  stamped `[Confidence: HIGH]` regardless of the calibrated score. They now emit the engine's
+  computed `ConfidenceLevel` (`LOW`/`MEDIUM`/`HIGH`/`VERY_HIGH`) plus a `confidence raw=…,
+  structural=…, usage=…` note — the same vocabulary LF200/LF204 use. The `[Thread-Sharing:
+  Confirmed (…)]` tag is retained, since that evidence genuinely *is* confirmed; only the invented
+  confidence label is corrected. (Fixture: `tests/ui/channel_test.rs` re-blessed → `VERY_HIGH`.)
+
+### Fixed
+- **[F2] Dead suppression branch leaked zero-usage structural noise:** The final `else` guard
+  `usage_score == 0 && sharing == None` never triggered — a risky struct is always non-Freeze, so
+  `detect_sharing_evidence` always returns `Possible`, never `None`. Zero-usage risky structs
+  therefore fell through and emitted a low-value LF201 hint. The guard is now `usage_score == 0`
+  alone (confirmed cross-thread evidence is handled earlier via LF202/203, so anything reaching
+  here has none). `detect_sharing_evidence` and the unreachable `SharingEvidence::Confirmed => 50`
+  bonus arm are now documented to prevent future double-counting against LF202/203.
+
+### Removed
+- **[F5] Scratch-file cleanup:** Deleted `err.txt`, `test_err.txt`, `test_compile.rs`,
+  `test_impls.rs`, `test_vis.rs` from the crate root (no build references). Added `/*.txt` and
+  `/test_*.rs` to `.gitignore` to keep the root clean going forward.
+
 ## [0.5.0] - 2026-07-01
 ### Theme: "Prove, Don't Guess" — Memory-Ordering Optimizer honesty pass
 The `LINEFAULT_MEMORY_ORDERING` lint previously stamped every downgrade suggestion with a hardcoded `HIGH`/`MEDIUM` confidence, overclaiming a "MIR happens-before proof" it did not actually perform. This release recalibrates every claim to what the analysis can genuinely support, adds a guard against unsound downgrades, extends coverage to CAS, and lays the machine-applicable-fix groundwork for the v0.6.0 auto-fixer. All 15 UI tests re-blessed and green.
