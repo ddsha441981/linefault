@@ -189,6 +189,12 @@ LineFault hooks into `LateLintPass::check_body` to safely perform MIR traversal 
 
 > **Confidence honesty (v0.5.1):** LF202/LF203 previously stamped a hardcoded `[Confidence: HIGH]`. They now emit the engine's **computed** `ConfidenceLevel` (`LOW`/`MEDIUM`/`HIGH`/`VERY_HIGH`) plus a `confidence raw=…, structural=…, usage=…` note — the same vocabulary as LF200/LF204. The `[Thread-Sharing: Confirmed (…)]` tag still marks the genuinely proven cross-thread edge; only the invented confidence number was corrected.
 
+> **Evidence detection revived (v0.5.3):** two of these confirmed-sharing branches were silently **dead** on recent toolchains and fell through to the weaker structural LF200:
+> - **LF202 Arc+spawn** — `Arc::clone(&x)` / `x.clone()` lower to the *trait* method `std::clone::Clone::clone` (Self = `Arc<T>`), which the old detector missed. Detection now recognizes the trait-lowered form, so the common Arc-sharing idiom fires LF202 again.
+> - **LF203 scoped** — the detector anchored on the inner `Scope::spawn`, which is inlined out of `optimized_mir` in optimized builds. It now anchors on the **outer `std::thread::scope`** call (present at every opt level; the captured struct rides the outer closure's upvars via capture propagation).
+>
+> Both were false-negatives, not false-positives. See `brain/versions/v0.5.3.md` for the MIR spike and the F9 outer-scope heuristic caveat.
+
 ---
 
 ## 🛠️ Configuration & Advanced Linting
@@ -253,7 +259,7 @@ automatically** — it will rewrite `Ordering::SeqCst` to a weaker ordering (`Re
 
 ---
 
-## ⚠️ Known Limitations (v0.5.2)
+## ⚠️ Known Limitations (v0.5.3)
 
 LineFault is a **structural + usage + syntactic heuristic**, not a strict semantic guarantee. Please be aware of the following scope limitations:
 
