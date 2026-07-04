@@ -1,0 +1,16 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `state`, `lock`, `cvar` are clustered (span < 128 bytes, offsets 0, 8, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/lock_not_primitive.rs:13:1
+   |
+LL | / struct Inner {
+LL | |     state: AtomicUsize,
+LL | |     lock: Mutex<()>,
+LL | |     cvar: Condvar,
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
+   = note: `#[warn(linefault)]` on by default
+
+warning: 1 warning emitted
+
