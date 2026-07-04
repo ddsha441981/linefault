@@ -21,10 +21,20 @@ reports.
 - **Self-identifying report filenames:** reports are written as
   `verification_v<version>_<githash>.txt` (version from `Cargo.toml`, never hardcoded), with a stable
   `verification_latest.txt` symlink pointing at the newest run.
+- **Markdown report output:** the harness now also emits `verification_v<version>_<githash>.md`
+  (+ a `verification_latest.md` symlink) with a per-crate detail section, a summary table, and
+  aggregate totals — the source the README validation table is regenerated from.
+- **Explicit pass/fail per crate:** a crate passes on zero panics/ICE *and* an expected exit code
+  (torture suites deny-lint and are expected to exit 1; all others exit 0). Terminal output is
+  colorized; report files stay plain.
 
 ### Changed
 - Version banner is now read from `Cargo.toml` instead of a hardcoded string.
 - Build failures now abort the run (`cargo build` guard) so stale binaries can't produce a report.
+- **README "Real-World Validation" table regenerated** from a fresh 10-crate run on this branch
+  (`ee3484b`): now splits false-sharing into `LF200 / LF201`, adds `parking_lot` + `rayon`, splits
+  the torture suite into `torture_test` / `torture_tests`, and drops the stale v0.5.0 counts.
+  Totals: **10/10 pass, 369 warns, 23 LF200, 52 LF201, 182 LF10x, 0 ICE**.
 
 ## [0.6.2] - 2026-07-04
 ### Theme: LF200 false-positive reduction — usage-gated LF200, honest zero-usage → LF201 (Cause A)

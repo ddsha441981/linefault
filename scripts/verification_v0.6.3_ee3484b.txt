@@ -1,0 +1,168 @@
+═══════════════════════════════════════════════════════════════════════════
+  LineFault v0.6.3 — VERIFICATION RUN
+═══════════════════════════════════════════════════════════════════════════
+  Date   : 2026-07-04 23:16:04 IST
+  Branch : fix/verification-script-counting
+  Commit : ee3484b fix(v0.6.3): correct verification harness counting + self-identifying reports
+═══════════════════════════════════════════════════════════════════════════
+
+┌─────────────────────────────────────────────
+│ TEST: dashmap   [PASS]   (4s)
+└─────────────────────────────────────────────
+  Warnings (headers):    0
+  Panics/ICE:            0
+  LF200 hits:            0   (unique structs: 0)
+  LF201 hits:            0   (unique structs: 0)
+  LF204 hits:            0
+  LF100/101/102 hits:    0
+  LF202/203 hits:        0
+  Phase4 generic tags:   0
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: parking_lot   [PASS]   (3s)
+└─────────────────────────────────────────────
+  Warnings (headers):    0
+  Panics/ICE:            0
+  LF200 hits:            0   (unique structs: 0)
+  LF201 hits:            0   (unique structs: 0)
+  LF204 hits:            0
+  LF100/101/102 hits:    0
+  LF202/203 hits:        0
+  Phase4 generic tags:   0
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: crossbeam   [PASS]   (4s)
+└─────────────────────────────────────────────
+  Warnings (headers):    124
+  Panics/ICE:            0
+  LF200 hits:            3   (unique structs: 3)
+  LF201 hits:            7   (unique structs: 7)
+  LF204 hits:            0
+  LF100/101/102 hits:    102
+  LF202/203 hits:        0
+  Phase4 generic tags:   6
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: hashbrown   [PASS]   (2s)
+└─────────────────────────────────────────────
+  Warnings (headers):    0
+  Panics/ICE:            0
+  LF200 hits:            0   (unique structs: 0)
+  LF201 hits:            0   (unique structs: 0)
+  LF204 hits:            0
+  LF100/101/102 hits:    0
+  LF202/203 hits:        0
+  Phase4 generic tags:   0
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: pulse_map   [PASS]   (1s)
+└─────────────────────────────────────────────
+  Warnings (headers):    2
+  Panics/ICE:            0
+  LF200 hits:            1   (unique structs: 1)
+  LF201 hits:            0   (unique structs: 0)
+  LF204 hits:            0
+  LF100/101/102 hits:    0
+  LF202/203 hits:        0
+  Phase4 generic tags:   0
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: rayon   [PASS]   (8s)
+└─────────────────────────────────────────────
+  Warnings (headers):    26
+  Panics/ICE:            0
+  LF200 hits:            3   (unique structs: 3)
+  LF201 hits:            2   (unique structs: 2)
+  LF204 hits:            0
+  LF100/101/102 hits:    11
+  LF202/203 hits:        0
+  Phase4 generic tags:   1
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: tokio   [PASS]   (19s)
+└─────────────────────────────────────────────
+  Warnings (headers):    120
+  Panics/ICE:            0
+  LF200 hits:            10   (unique structs: 10)
+  LF201 hits:            17   (unique structs: 17)
+  LF204 hits:            0
+  LF100/101/102 hits:    54
+  LF202/203 hits:        0
+  Phase4 generic tags:   5
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+┌─────────────────────────────────────────────
+│ TEST: torture_test   [PASS]   (1s)
+└─────────────────────────────────────────────
+  Warnings (headers):    23
+  Panics/ICE:            0
+  LF200 hits:            0   (unique structs: 0)
+  LF201 hits:            6   (unique structs: 6)
+  LF204 hits:            1
+  LF100/101/102 hits:    0
+  LF202/203 hits:        3
+  Phase4 generic tags:   0
+  Nesting notes:         0
+  Exit code:             1 (expected 1)
+
+┌─────────────────────────────────────────────
+│ TEST: torture_tests   [PASS]   (1s)
+└─────────────────────────────────────────────
+  Warnings (headers):    21
+  Panics/ICE:            0
+  LF200 hits:            0   (unique structs: 0)
+  LF201 hits:            8   (unique structs: 2)
+  LF204 hits:            1
+  LF100/101/102 hits:    0
+  LF202/203 hits:        0
+  Phase4 generic tags:   0
+  Nesting notes:         0
+  Exit code:             1 (expected 1)
+
+┌─────────────────────────────────────────────
+│ TEST: warp   [PASS]   (592s)
+└─────────────────────────────────────────────
+  Warnings (headers):    53
+  Panics/ICE:            0
+  LF200 hits:            6   (unique structs: 6)
+  LF201 hits:            12   (unique structs: 12)
+  LF204 hits:            0
+  LF100/101/102 hits:    15
+  LF202/203 hits:        0
+  Phase4 generic tags:   1
+  Nesting notes:         0
+  Exit code:             0 (expected 0)
+
+═══════════════════════════════════════════════════════════════════════════
+  SUMMARY
+═══════════════════════════════════════════════════════════════════════════
+  CRATE          STATUS   WARN  LF200  LF201  LF10x  LF20x   PH4   ICE  EXIT
+  ──────────────────────────────────────────────────────────────────────────
+  dashmap        PASS        0      0      0      0      0     0     0     0
+  parking_lot    PASS        0      0      0      0      0     0     0     0
+  crossbeam      PASS      124      3      7    102      0     6     0     0
+  hashbrown      PASS        0      0      0      0      0     0     0     0
+  pulse_map      PASS        2      1      0      0      0     0     0     0
+  rayon          PASS       26      3      2     11      0     1     0     0
+  tokio          PASS      120     10     17     54      0     5     0     0
+  torture_test   PASS       23      0      6      0      3     0     0     1
+  torture_tests  PASS       21      0      8      0      0     0     0     1
+  warp           PASS       53      6     12     15      0     1     0     0
+  ──────────────────────────────────────────────────────────────────────────
+  TOTAL          10/10     369     23     52    182      3    13     0     -
+
+  RESULT: ALL 10 CRATES PASSED — 0 panics/ICE.
+═══════════════════════════════════════════════════════════════════════════

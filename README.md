@@ -38,7 +38,7 @@ Rust's borrow checker guarantees thread **safety** (no data races), but says not
 
 1. **Surfaces a silent cost:** False sharing doesn't crash your program or fail unit tests — two independently-mutated fields sharing a cache line just add coherency traffic. LineFault points at the clusters so you can decide whether to pad them.
 2. **Points out over-strong orderings:** `SeqCst` is always correct but emits a full barrier (`lock; mfence` on x86, ~30–88 cycles depending on target). Where the surrounding code *looks like* a weaker ordering would suffice, LineFault says so — as a review hint, with an honest confidence label.
-3. **Runs on real code without crashing:** LineFault has been run across `tokio`, `crossbeam`, `dashmap`, `hashbrown`, `rust-analyzer`, `warp`, and others on nightly-2026-04-16 with **zero compiler ICEs** and no out-of-memory failures (see [Validation](#-real-world-validation) for the measured numbers). The flags it emits are structural/syntactic heuristics, not verified bugs.
+3. **Runs on real code without crashing:** LineFault has been run across `tokio`, `crossbeam`, `warp`, `rayon`, `dashmap`, `parking_lot`, `hashbrown`, and others on nightly-2026-04-16 with **zero compiler ICEs** and no out-of-memory failures (see [Validation](#-real-world-validation) for the measured numbers). The flags it emits are structural/syntactic heuristics, not verified bugs.
 
 > **What LineFault does not do:** it does not benchmark your program, prove a speedup, or guarantee an ordering is safe to weaken. Any performance number depends entirely on your workload, contention, and hardware — measure before and after any change it suggests.
 
@@ -323,24 +323,27 @@ They solve different problems.
 <a name="-real-world-validation"></a>
 ### 🛡️ Real-World Validation
 
-*Last run: LineFault v0.5.0, Rust nightly-2026-04-16, x86_64 (128-byte cache line). Counts are `warning: [LF…]` headers from `cargo dylint --lib linefault`.*
+*Last run: LineFault v0.6.3 (branch `fix/verification-script-counting`, commit `ee3484b`), 2026-07-04, Rust nightly-2026-04-16, x86_64 (128-byte cache line). Counts are `warning: [LF…]` headers from the `scripts/run_verification.sh` harness; full report in [`scripts/verification_latest.md`](scripts/verification_latest.md).*
 
-| Crate | Version | False-sharing (LF200) | Ordering (LF10x) | ICE / OOM | Peak RSS | Notes |
-|---|---|---|---|---|---|---|
-| **tokio** | git | 33 | 54 | 0 / 0 | ~413 MB | 56 of the ordering hits are CAS (`compare_exchange`/`swap`) — newly covered in v0.5.0; barrier-guard fired on 2 store-load sites |
-| **crossbeam** | 0.8.4 | 20 | 102 | 0 / 0 | — | Lock-free core; CAS + `swap` flagged; 7 machine-applicable `cargo fix` suggestions |
-| **rust-analyzer** | git | 1 | 6 | 0 / 0 | ~826 MB | Largest crate tested; no crash, no OOM |
-| **warp** (workspace) | git | 20 | 15 | 0 / 0 | ~5.8 GB | No fake `HIGH` labels; heavy but stable |
-| **dashmap** | 7.0.0-rc2 | 0 | 0 | 0 / 0 | ~148 MB | Lock-based sharding + `CachePadded` → correctly silent (no false positives) |
-| **hashbrown** | 0.17.1 | 0 | 0 | 0 / 0 | ~151 MB | Single-threaded core, no atomics → correctly silent |
-| **pulse_map** | local | 1 | 0 | 0 / 0 | ~136 MB | — |
-| **torture suite** ×2 | local | — | — | deny fires (packed_atomic), by design | — | `#[repr(packed)]` + atomic → `deny` exit 1, as intended |
+| Crate | Version | Warns | LF200 | LF201 | Ordering (LF10x) | ICE | Notes |
+|---|---|---|---|---|---|---|---|
+| **tokio** | 1.52.3 | 120 | 10 | 17 | 54 | 0 | Largest atomic surface; CAS (`compare_exchange`/`swap`) drives the ordering hits |
+| **crossbeam** | 0.8.4 | 124 | 3 | 7 | 102 | 0 | Lock-free core; v0.6.1 lock-filter + v0.6.2 usage-gate cut LF200 20→3, with 7 zero-usage structs demoted to LF201 |
+| **warp** (workspace) | git | 53 | 6 | 12 | 15 | 0 | Heavy but stable; no fake `HIGH` labels |
+| **rayon** | 1.12.0 | 26 | 3 | 2 | 11 | 0 | Worker-state suppression holds |
+| **parking_lot** | 0.12.5 | 0 | 0 | 0 | 0 | 0 | Pure lock crate → correctly silent |
+| **dashmap** | 7.0.0-rc2 | 0 | 0 | 0 | 0 | 0 | Lock-based sharding + `CachePadded` → correctly silent (no false positives) |
+| **hashbrown** | 0.17.1 | 0 | 0 | 0 | 0 | 0 | Single-threaded core, no atomics → correctly silent |
+| **pulse_map** | 0.6.0 | 2 | 1 | 0 | 0 | 0 | — |
+| **torture_test** | local | 23 | 0 | 6 | 0 | 0 | `#[repr(packed)]` + atomic → `deny` exit 1, as intended |
+| **torture_tests** | local | 21 | 0 | 8 | 0 | 0 | Packed-atomic torture suite → `deny` exit 1, by design |
+| **TOTAL** | **10/10 pass** | **369** | **23** | **52** | **182** | **0** | 0 panics/ICE across all crates |
 
 **What this shows (and doesn't):**
-- **Robustness:** zero `rustc` ICEs and zero OOM across all crates, including the largest (`rust-analyzer`) and heaviest (`warp`).
-- **No spraying:** crates that use locks or no atomics (`dashmap`, `hashbrown`) produce **0** ordering/false-sharing warnings — LineFault is silent when there's nothing to say.
-- **Honest labels:** across every crate above, **0** warnings carry the old `HIGH`/`MEDIUM` labels; all are `LIKELY` or `HEURISTIC` per v0.5.0.
-- These are **counts of heuristic flags**, not confirmed bugs or measured speedups. Reproduce them yourself with the command in [Installation & Usage](#-installation--usage).
+- **Robustness:** zero `rustc` ICEs across all 10 crates, including the heaviest (`warp` workspace) — 10/10 passed.
+- **No spraying:** crates that use locks or no atomics (`parking_lot`, `dashmap`, `hashbrown`) produce **0** ordering/false-sharing warnings — LineFault is silent when there's nothing to say.
+- **Usage-aware honesty (v0.6.2):** 52 structurally-risky-but-zero-usage structs are surfaced as the low-confidence `LF201` hint rather than escalated to `LF200 [VERY_HIGH]` — e.g. 7 of crossbeam's former LF200 hits now correctly report as LF201.
+- These are **counts of heuristic flags**, not confirmed bugs or measured speedups. Reproduce them yourself with `scripts/run_verification.sh` (see [Installation & Usage](#-installation--usage)).
 
 ---
 
