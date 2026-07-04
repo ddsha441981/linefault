@@ -1,0 +1,27 @@
+warning: [LF100] `store` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/fix_ordering_sync.rs:18:5
+   |
+LL |     FLAG.store(1, Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^----------------^
+   |                   |
+   |                   help: replace with `Ordering::Release`: `Ordering::Release`
+   |
+   = help: `Ordering::Release` is sufficient: this store is ordered before a spawn/send, which already provides a happens-before edge (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: LIKELY — store happens-before a spawn/send synchronization point
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF100] `load` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/fix_ordering_sync.rs:22:14
+   |
+LL |     let _v = FLAG.load(Ordering::SeqCst);
+   |              ^^^^^^^^^^----------------^
+   |                        |
+   |                        help: replace with `Ordering::Acquire`: `Ordering::Acquire`
+   |
+   = help: `Ordering::Acquire` is sufficient: this load is ordered after a join/recv, which already provides a happens-before edge (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: LIKELY — load happens-after a join/recv synchronization point
+
+warning: 2 warnings emitted
+
