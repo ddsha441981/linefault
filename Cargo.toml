@@ -1,6 +1,6 @@
 [package]
 name = "linefault"
-version = "0.6.1"
+version = "0.6.2"
 authors = ["Deendayal Kumawat"]
 description = "Rust crate using dylint, detects cache-line false sharing risk in concurrent structs"
 license = "MIT OR Apache-2.0"
