@@ -856,8 +856,12 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
 
                 // Asli concurrency-primitive fields — NeverShareable (Cell/RefCell/Rc/OnceCell)
                 // ko chhod ke, kyunki ve kabhi cross-thread share ho hi nahi sakte.
+                // v0.6.1 (Cause B): BlockingSync (Mutex/RwLock/Condvar) bhi chhod do — LineFault
+                // ka scope lock-free false sharing hai; lock word koi hammered atomic nahi.
                 let valid_primitives: Vec<_> = primitives.iter().filter(|p| {
-                    !matches!(field_classes.get(&p.0), Some(mir_usage::ConcurrencyClass::NeverShareable))
+                    !matches!(field_classes.get(&p.0),
+                        Some(mir_usage::ConcurrencyClass::NeverShareable)
+                        | Some(mir_usage::ConcurrencyClass::BlockingSync))
                 }).collect();
 
                 // Bug 1 fix: "co-located" hone ke liye kam se kam 2 GENUINE primitives chahiye —
@@ -918,9 +922,11 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         field_classes.insert(idx, mir_usage::classify_field_type(cx.tcx, field_ty));
                     }
 
-                    // Asli concurrency-primitive fields — NeverShareable ko chhod ke.
+                    // Asli concurrency-primitive fields — NeverShareable + BlockingSync (v0.6.1) ko chhod ke.
                     let valid_primitives: Vec<_> = primitives.iter().filter(|p| {
-                        !matches!(field_classes.get(&p.0), Some(mir_usage::ConcurrencyClass::NeverShareable))
+                        !matches!(field_classes.get(&p.0),
+                            Some(mir_usage::ConcurrencyClass::NeverShareable)
+                            | Some(mir_usage::ConcurrencyClass::BlockingSync))
                     }).collect();
 
                     let has_concurrent_fields = valid_primitives.len() >= 2;

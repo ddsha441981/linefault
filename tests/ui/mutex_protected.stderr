@@ -24,26 +24,5 @@ LL |         self.counter.store(1, Ordering::SeqCst);
    = note: confidence: LIKELY — a lock guard is live (its scope covers this access); lock boundaries already provide ordering
    = note: `#[warn(linefault_memory_ordering)]` on by default
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shared` are co-located AND accessed 3 times across 1 impl methods (0 in loops)
-  --> $DIR/mutex_protected.rs:10:1
-   |
-LL | / struct Shared {
-LL | |     lock: Mutex<()>,
-LL | |     counter: AtomicUsize,
-LL | | }
-   | |_^
-   |
-   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
-   = note: hot fields sharing the line: lock, counter
-   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
-   = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
-   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
-   = note: `#[warn(linefault_lf200)]` on by default
-help: wrap `lock` in `CachePadded` to give it its own cache line
-   |
-LL -     lock: Mutex<()>,
-LL +     lock: crossbeam_utils::CachePadded<Mutex<()>>,
-   |
-
-warning: 3 warnings emitted
+warning: 2 warnings emitted
 

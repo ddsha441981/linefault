@@ -85,6 +85,13 @@ pub enum ConcurrencyClass {
     /// Types like OnceLock, LazyLock that are write-once/read-many.
     /// Weight = 0.5 (discounted, as contention window is minimal).
     InitOnceSync,
+    /// Blocking locks: Mutex, RwLock, Condvar (std + parking_lot + spin).
+    /// Sync, so not caught by the !Sync `NeverShareable` filter, but LineFault's
+    /// remit is *lock-free* false sharing — a lock word is not an atomic that
+    /// gets hammered lock-free from multiple threads. Weight = 0 (excluded from
+    /// the false-sharing primitive count). The lock-vs-data concern is still
+    /// available via the opt-in `LINEFAULT_GUARDED_DATA` lint. (v0.6.1, Cause B)
+    BlockingSync,
 }
 
 impl ConcurrencyClass {
@@ -92,6 +99,7 @@ impl ConcurrencyClass {
     pub fn discount(&self) -> f64 {
         match self {
             Self::NeverShareable => 0.0,
+            Self::BlockingSync => 0.0, // v0.6.1: locks excluded from false-sharing scoring
             Self::InitOnceSync => 1.0, // Discount is applied globally in compute_confidence
             Self::Normal => 1.0,
         }
@@ -137,6 +145,20 @@ fn classify_field_type_inner<'tcx>(
             return ConcurrencyClass::InitOnceSync;
         }
 
+        // BlockingSync (v0.6.1, Cause B): blocking locks. Sync (so not NeverShareable),
+        // but not a lock-free atomic — excluded from false-sharing primitive counting.
+        // Curated path list: std + parking_lot + spin. lock-vs-data concern stays
+        // reachable via the opt-in LINEFAULT_GUARDED_DATA lint.
+        if matches!(path.as_str(),
+            "std::sync::Mutex" | "std::sync::RwLock" | "std::sync::Condvar"
+            | "parking_lot::Mutex" | "parking_lot::RwLock" | "parking_lot::Condvar"
+            | "parking_lot::FairMutex" | "parking_lot::ReentrantMutex"
+            | "spin::Mutex" | "spin::RwLock"
+            | "spin::mutex::Mutex" | "spin::rwlock::RwLock"
+        ) {
+            return ConcurrencyClass::BlockingSync;
+        }
+
         if !visited.insert(def_id) {
             return ConcurrencyClass::Normal;
         }
@@ -144,7 +166,8 @@ fn classify_field_type_inner<'tcx>(
         // Recursively check fields of the struct/enum
         let mut has_init_once = false;
         let mut has_normal = false;
-        
+        let mut has_blocking = false;
+
         for field in adt_def.all_fields() {
             let inner_ty = field.ty(tcx, args);
             if !inner_ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
@@ -152,17 +175,23 @@ fn classify_field_type_inner<'tcx>(
                 match inner_class {
                     ConcurrencyClass::NeverShareable => return ConcurrencyClass::NeverShareable,
                     ConcurrencyClass::InitOnceSync => has_init_once = true,
+                    ConcurrencyClass::BlockingSync => has_blocking = true,
                     ConcurrencyClass::Normal => has_normal = true,
                 }
             }
         }
-        
+
         visited.remove(&def_id);
-        
+
+        // Priority: a real lock-free primitive (Normal) dominates — a wrapper holding
+        // both an atomic and a lock can still false-share via the atomic. Only when a
+        // wrapper is *purely* locks does it classify BlockingSync (and get excluded).
         if has_normal {
             return ConcurrencyClass::Normal;
         } else if has_init_once {
             return ConcurrencyClass::InitOnceSync;
+        } else if has_blocking {
+            return ConcurrencyClass::BlockingSync;
         }
     } else if let ty::Array(elem_ty, _) | ty::Slice(elem_ty) = field_ty.kind() {
         if !elem_ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
@@ -171,12 +200,14 @@ fn classify_field_type_inner<'tcx>(
     } else if let ty::Tuple(tys) = field_ty.kind() {
         let mut has_init_once = false;
         let mut has_normal = false;
+        let mut has_blocking = false;
         for inner_ty in tys.iter() {
             if !inner_ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
                 let inner_class = classify_field_type_inner(tcx, inner_ty, visited);
                 match inner_class {
                     ConcurrencyClass::NeverShareable => return ConcurrencyClass::NeverShareable,
                     ConcurrencyClass::InitOnceSync => has_init_once = true,
+                    ConcurrencyClass::BlockingSync => has_blocking = true,
                     ConcurrencyClass::Normal => has_normal = true,
                 }
             }
@@ -185,6 +216,8 @@ fn classify_field_type_inner<'tcx>(
             return ConcurrencyClass::Normal;
         } else if has_init_once {
             return ConcurrencyClass::InitOnceSync;
+        } else if has_blocking {
+            return ConcurrencyClass::BlockingSync;
         }
     }
     
