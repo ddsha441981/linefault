@@ -2,6 +2,43 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.2] - 2026-07-04
+### Theme: LF200 false-positive reduction — usage-gated LF200, honest zero-usage → LF201 (Cause A)
+LF200 is documented as **usage-aware**, but it was firing at `VERY_HIGH` on structs with **zero
+observed intra-crate access**. Two interacting facts caused this: (1) the confidence math carries a
+`+20` `Possible` bonus for every risky struct plus a 25–100 structural score, so `raw ≥ 52.5 = HIGH`
+even at usage 0; and (2) with the default `min_confidence = LOW`, the `confidence >= min` branch
+always won, leaving the `usage_score == 0` suppression that sat *behind* it as dead code. This is the
+second of two focused patch releases addressing the LF200 false-positive profile (v0.6.1 was Cause B,
+blocking locks). Partially reverts the v0.4.1 "uncapped global severity" intent — deliberately, in
+favor of honest labeling.
+
+### Fixed
+- **[Cause A] LF200 is now usage-gated; zero-usage structural risk is reported as LF201:** the
+  zero-usage check is hoisted **ahead** of the `confidence >= min` gate. A plain struct (no confirmed
+  LF202/LF203 cross-thread evidence, not const-generic, not `thread_local!`) with `usage_score == 0`
+  now emits the low-confidence **`LF201 [Structural-only]`** hint instead of `LF200 [VERY_HIGH]`.
+  `LF201` is `Warn`, so structural-only risk is **still surfaced** — just honestly labeled, with a
+  note that downstream-crate usage is invisible to intra-crate MIR analysis. The previously-dead
+  `usage_score == 0` suppression branch is removed.
+
+### Changed
+- **LF200 / LF201 doc comments corrected:** the LF200 declaration now states it is usage-gated
+  (observed `usage_score > 0` required) and the default `min_confidence` is `LOW` — the old LF201
+  comment incorrectly claimed suppression "via `min_confidence = MEDIUM`" (the real default is `LOW`).
+- **Const-generic `LF204` is unchanged:** const-generic estimates are structural by nature (the array
+  length is unknown) and remain exempt from the usage gate.
+
+### Notes / trade-off
+- Reclassification only — nothing is silenced. Across the external corpus LF200 counts drop to
+  genuinely-accessed clusters and an equal number of `LF201 [Structural-only]` hints appear. A
+  cross-crate type that is genuinely hot *downstream* but has 0 *intra-crate* usage demotes to LF201
+  (acceptable: it was never provable here, and LF201 stays visible).
+- **Verified:** 26 UI + 1 unit green (new fixtures `zero_usage_structural` → LF201,
+  `hot_usage_still_lf200` → LF200; `lf200_usage_scoring` + `mir_spike` re-blessed — zero-usage structs
+  flip LF200→LF201, all usage>0 structs unchanged); `autofix_testbed` 23/23; 0 ICE across
+  crossbeam (LF200 10→3, +7 LF201), tokio (LF200 10, +17 LF201), rayon (3, +2), dashmap/hashbrown (0).
+
 ## [0.6.1] - 2026-07-04
 ### Theme: LF200 false-positive reduction — blocking locks are not lock-free primitives (Cause B)
 LF200 targets **lock-free** false sharing: atomics hammered from multiple threads that happen to

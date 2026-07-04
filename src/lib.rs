@@ -57,8 +57,11 @@ declare_lint! {
 declare_lint! {
     /// ### What it does
     /// [LF200] Usage-aware false sharing detection.
-    /// Combines structural layout analysis with MIR-based field usage scoring
-    /// to produce high-confidence warnings. Fires when confidence >= MEDIUM.
+    /// Combines structural layout analysis with MIR-based field usage scoring.
+    /// **Usage-gated (v0.6.2):** fires only when the co-located fields have an
+    /// observed intra-crate usage signal (`usage_score > 0`) AND confidence
+    /// >= the configured `min_confidence` (default `LOW`). A struct with zero
+    /// observed access is structural-only risk and is reported as LF201 instead.
     pub LINEFAULT_LF200,
     Warn,
     "usage-aware false sharing: co-located concurrent fields with verified access patterns"
@@ -67,8 +70,11 @@ declare_lint! {
 declare_lint! {
     /// ### What it does
     /// [LF201] Low-confidence structural false sharing hint.
-    /// Emitted when structural analysis detects risk but usage_score=0 and
-    /// SharingEvidence=None. Suppressed by default via min_confidence=MEDIUM.
+    /// Emitted when structural analysis detects co-located concurrent fields but
+    /// there is no observed intra-crate usage (`usage_score == 0`) or confidence
+    /// is below `min_confidence` (default `LOW`). Distinct from LF200 so it can be
+    /// allowed separately; it is `Warn` by default so structural-only risk is still
+    /// surfaced, just honestly labeled as low-confidence.
     pub LINEFAULT_LF201,
     Warn,
     "low-confidence structural false sharing hint (no usage signal)"
@@ -1149,6 +1155,34 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         diag.note("Struct appears to be used via thread_local! — false sharing unlikely.");
                         diag.note("Known Limitation: Suppression is type-wide, not site-specific. If this type is also used outside thread_local! elsewhere, that usage won't be separately flagged.");
                     });
+                } else if usage_score == 0 && !info.has_const_generic {
+                    // v0.6.2 (Cause A / D2-a, D3 — usage-gated LF200): a plain struct with ZERO
+                    // observed intra-crate access, and no confirmed cross-thread evidence (LF202/203
+                    // are handled above), is structural-only risk. Under the v0.4.1 "uncapped
+                    // severity" design such a struct scored HIGH/VERY_HIGH and fired LF200 — an
+                    // overclaim, since the *usage-aware* lint had no usage. Demote it to the
+                    // low-confidence LF201 hint so it is honestly labeled. This replaces the old
+                    // dead `usage_score == 0` suppression that sat *behind* the confidence gate and
+                    // was unreachable under the default `min_confidence = LOW` (see
+                    // plan/findings_lf200_falsepositive_rootcause.md §2b). Const-generic estimates
+                    // (LF204) are structural by nature and stay exempt — handled below.
+                    let msg = format!(
+                        "[LF201] [Structural-only] fields in `{}` are co-located but had ZERO \
+                         observed intra-crate access — structural false-sharing hint (LF200 \
+                         requires an observed usage signal)",
+                        info.struct_name,
+                    );
+                    clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF201, info.item_span, msg, |diag| {
+                        diag.note(format!(
+                            "structural={}, usage=0 (raw={:.1}, sharing={:?}); reported as \
+                             low-confidence LF201, not LF200, because no intra-crate access was observed",
+                            info.total_structural, raw_score, info.sharing,
+                        ));
+                        diag.note("Note: usage score reflects intra-crate impl methods only. If this type is hot in downstream crates, its usage is invisible here — review manually.");
+                        if info.hit_nesting_limit {
+                            diag.note("Analysis truncated at maximum nesting depth. Deeper structures were not analyzed.");
+                        }
+                    });
                 } else if confidence >= min_confidence_level {
                     if info.has_const_generic {
                         let msg = format!(
@@ -1200,14 +1234,9 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             }
                         });
                     }
-                } else if usage_score == 0 {
-                    // Suppress: no proven intra-crate access at all → pure structural noise.
-                    // (F2 fix v0.5.1: earlier this also required `sharing == None`, but a risky
-                    // struct is always non-Freeze ⇒ `sharing` is always `Possible`, so that arm
-                    // never triggered and zero-usage structs leaked LF201. Confirmed cross-thread
-                    // evidence is handled earlier via LF202/203, so anything reaching here has no
-                    // such evidence — suppressing on usage_score == 0 alone is safe.)
                 } else {
+                    // usage_score > 0 here (zero-usage is demoted to LF201 above), but confidence
+                    // is below min_confidence_level → low-confidence structural hint.
                     let msg = format!(
                         "[LF201] [{}] Structural false sharing hint for `{}` (usage_score={}, sharing={:?})",
                         confidence, info.struct_name, usage_score, info.sharing,
