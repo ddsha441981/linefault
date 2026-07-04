@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "linefault"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "clippy_utils",
  "dylint_linting",
