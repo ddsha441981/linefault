@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] - 2026-07-04
+### Theme: LF200 false-positive reduction — blocking locks are not lock-free primitives (Cause B)
+LF200 targets **lock-free** false sharing: atomics hammered from multiple threads that happen to
+share a cache line. But `Mutex`, `RwLock`, and `Condvar` are `Sync`, so the existing `!Sync`
+(`NeverShareable`) filter never excluded them — they were counted as false-sharing primitives. On
+lock-based code (`crossbeam` `parker::Inner` / `wait_group::Inner`, `parking_lot` internals) a struct
+with a *single* real atomic plus a lock/condvar read as a 2–3 primitive cluster and emitted a
+`VERY_HIGH` LF200 false positive. This is the first of two focused patch releases addressing the
+LF200 false-positive profile documented in the v0.6.0 real-crate stress test.
+
+### Fixed
+- **[Cause B] Blocking locks no longer counted as false-sharing primitives:** a new
+  `ConcurrencyClass::BlockingSync` classifies `std::sync::{Mutex,RwLock,Condvar}`,
+  `parking_lot::{Mutex,RwLock,Condvar,FairMutex,ReentrantMutex}`, and `spin::{Mutex,RwLock}` via a
+  curated path list (mirroring the existing `InitOnceSync` list), and is filtered out of
+  `valid_primitives` in both the struct and enum LF200/LF201 paths. A struct whose only lock-free
+  atomic is a single field now falls below the `>= 2` co-location gate and no longer emits LF200.
+  Genuine multi-atomic clusters that merely also contain a lock still fire (the lock is ignored, not
+  the whole struct).
+
+### Notes / trade-off
+- LineFault's remit is **lock-free** false sharing; the lock-word-vs-atomic concern remains reachable
+  via the **opt-in** `LINEFAULT_GUARDED_DATA` lint, so nothing is lost — the concern just moves to
+  where it belongs. The lower-confidence generic `LINEFAULT` structural-clustering heuristic is
+  intentionally **out of scope** here and still lists locks in its cluster hint.
+- **Verified:** 24 UI + 1 unit green (new fixtures `lock_not_primitive`, `two_atomics_with_lock`;
+  `mutex_protected` re-blessed — LF200 dropped, legacy heuristic + LF100 unchanged); `autofix_testbed`
+  23/23; `crossbeam` LF200 12→10 (`parker`/`wait_group` gone, all genuine atomic clusters retained),
+  0 ICE; `parking_lot` 0 warnings, 0 ICE.
+- OUT OF SCOPE (tracked for v0.6.2): the usage-aware LF200 firing at usage=0 (dead zero-usage
+  suppression under default `min_confidence=LOW`).
+
 ## [0.6.0] - 2026-07-04
 ### Theme: Auto-Fixer — false-sharing padding remedy (review-only) + ordering fix tests + fixpoint
 v0.5.0's M6 laid the `span_suggestion` groundwork; this release completes the auto-fixer story. The

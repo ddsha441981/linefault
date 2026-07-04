@@ -141,6 +141,8 @@ warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `SharedState`
 
 **Key Limitation:** Usage scoring only covers intra-crate `impl` methods. If your struct is primarily accessed by downstream crates, the usage score will be 0. The structural analysis still applies in this case.
 
+> **Locks are not lock-free primitives (v0.6.1):** LF200 targets **lock-free** false sharing — atomics hammered across threads that share a cache line. `Mutex`, `RwLock`, and `Condvar` are `Sync`, so they used to slip past the `!Sync` primitive filter and get counted, producing false positives on lock-based structs (e.g. a single atomic beside a `Mutex` + `Condvar`, as in `crossbeam`'s `parker::Inner` / `wait_group::Inner`). LF200 now excludes these blocking locks (`std`, `parking_lot`, `spin`) from the co-located primitive count; a struct whose only lock-free atomic is a single field no longer fires. A genuine multi-atomic cluster that *also* holds a lock still fires (the lock is ignored, not the whole struct). The lock-word-vs-payload concern remains available via the opt-in [`linefault_guarded_data`](#-advanced-linting-linefault_guarded_data) lint.
+
 ### ⚙️ Configuring LF200 via `linefault.toml`
 
 Create a `linefault.toml` in your workspace root to control LF200 behavior:
