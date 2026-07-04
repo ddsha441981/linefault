@@ -7,9 +7,8 @@ LL | |     counter: AtomicUsize,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
    = note: `#[warn(linefault)]` on by default
 
 warning: [LF100] `store` uses SeqCst (mfence, ~88 cycles) — stronger than required.
@@ -34,9 +33,17 @@ LL | |     counter: AtomicUsize,
 LL | | }
    | |_^
    |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: lock, counter
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
+help: wrap `lock` in `CachePadded` to give it its own cache line
+   |
+LL -     lock: Mutex<()>,
+LL +     lock: crossbeam_utils::CachePadded<Mutex<()>>,
+   |
 
 warning: 3 warnings emitted
 

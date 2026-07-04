@@ -2,6 +2,55 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-07-04
+### Theme: Auto-Fixer — false-sharing padding remedy (review-only) + ordering fix tests + fixpoint
+v0.5.0's M6 laid the `span_suggestion` groundwork; this release completes the auto-fixer story. The
+memory-ordering fixes (LF100/101) are `MachineApplicable` and genuinely auto-apply under `cargo fix`
+— now backed by real `run-rustfix` `.fixed` tests. The false-sharing fixes (LF200–204) ship as
+`crossbeam_utils::CachePadded<T>` field suggestions tagged **`MaybeIncorrect`** — surfaced in the
+diagnostic for review but **never auto-applied**, because wrapping a field also requires updating
+every construction site and adding a dependency (a multi-site edit that must be reviewed, not blindly
+applied). A layout-based fixpoint guard ensures an already-padded struct no longer re-lints. 22 UI +
+1 unit green; a standalone `autofix_testbed` (23 checks) proves the padding loop end-to-end including
+a ~5–6× false-sharing benchmark.
+
+### Added
+- **[A3/A4] False-sharing padding suggestion (`CachePadded`, review-only):** LF200/LF202/LF203 now
+  attach a `span_suggestion` on the lowest-offset hot field's *type*, rewriting `T` →
+  `crossbeam_utils::CachePadded<T>`, tagged `Applicability::MaybeIncorrect`. `cargo fix` never
+  applies it (only `MachineApplicable` is auto-applied), so user code is never silently edited; the
+  suggestion plus two notes (update construction sites to `CachePadded::new(..)`, add `crossbeam-utils`)
+  guide a reviewed fix. `#[repr(align(N))]` is deliberately **not** suggested for intra-struct
+  clusters — it only moves the struct start, not sibling fields onto separate lines; the help text
+  now says so. (New helper `utils::cache_padded_fix`; guards non-local / non-struct / macro-span /
+  already-`CachePadded`.)
+- **[A6] `run-rustfix` `.fixed` tests for the ordering auto-fix:** new fixtures prove the
+  `MachineApplicable` ordering path end-to-end — apply → recompile → no diagnostic remains:
+  `tests/ui/fix_ordering.rs` (LF101 discarded RMW → `Relaxed`), `fix_ordering_mutex.rs` (LF100
+  mutex-live → `Relaxed`), `fix_ordering_sync.rs` (LF100 store-before-spawn → `Release`,
+  load-after-join → `Acquire`). Each is kept free of fences / distinct-atomic store-load so
+  `has_seqcst_barrier_protocol` does not cap it to `HEURISTIC`.
+
+### Fixed
+- **[F4] Padding fixpoint — a `CachePadded`-wrapped field no longer re-lints:** the LF200/202/203
+  gate counted every concurrent primitive, so a field already wrapped in `CachePadded<T>` still
+  counted toward the `>= 2` co-located cluster and the lint re-fired on already-fixed code (the
+  suggested fix did not converge). Fields that are cache-line **sized AND aligned**
+  (`layout.align.abi >= cache_line && layout.size >= cache_line`) are now excluded from the
+  co-location set — a field owning whole line(s) cannot false-share with siblings. The guard is
+  **layout-based**, so any correct padding wrapper converges, not only the `CachePadded` type name.
+- **[F3b] Clustering help text no longer contradicts the field fix:** the generic
+  `LINEFAULT`/`LINEFAULT_GUARDED_DATA` clustering hint still advised `#[repr(align(N))]` on the
+  struct while LF200–204 (on the same struct) advised `CachePadded`. Both now lead with the
+  `CachePadded` remedy; the genuine whole-struct / array-sharding case (`LINEFAULT_ARRAY_SHARDING`)
+  keeps `#[repr(align)]`, which is correct there.
+
+### Notes
+- **No `MachineApplicable` padding fix ships** — none is correct for intra-struct false sharing, so
+  the padding remedy is deliberately review-only. The ordering fixes remain the only auto-applied
+  ones, and remain a **syntactic** heuristic: review the diff (see the `cargo fix` caveat in the
+  README). Real-crate re-run (crossbeam, dashmap) stays crash-free (0 ICE/OOM).
+
 ## [0.5.4] - 2026-07-03
 ### Theme: LF203 scoped capture — fire on disjoint field captures (RFC 2229)
 v0.5.3 revived LF203, but its fix (and fixture) only covered scoped closures that capture the

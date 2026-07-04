@@ -390,7 +390,20 @@ fn analyze_variant<'tcx>(
         let offset = layout.fields.offset(idx).bytes();
         let name = prefixed(&field_def.ident.name.to_string());
 
-        if !field_ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized()) {
+        // v0.6.0 (F4 — fixpoint/idempotency): a field that is itself cache-line SIZED and ALIGNED
+        // (e.g. `crossbeam_utils::CachePadded<_>`, or a `#[repr(align(64))]` wrapper) occupies whole
+        // cache line(s) on its own, so it cannot false-share with any sibling. Excluding it from the
+        // concurrent-primitive set is what lets the padding fix converge: after a hot field is
+        // wrapped in `CachePadded`, the struct drops below 2 co-located primitives and LF200/202/203
+        // go quiet — instead of re-flagging the already-fixed code forever. Verified via
+        // autofix_testbed `fixed::` + `negatives::already_padded` (both must be silent).
+        let field_isolated = cx.layout_of(field_ty).map_or(false, |l| {
+            l.align.abi.bytes() >= cache_line_size && l.size.bytes() >= cache_line_size
+        });
+
+        if !field_isolated
+            && !field_ty.is_freeze(cx.tcx, rustc_middle::ty::TypingEnv::fully_monomorphized())
+        {
             let inner_prims = get_primitives_recursive(
                 cx, field_ty, offset, name.clone(), field_def.span, depends_on_t, &mut visited, 1, max_nesting_depth, &mut hit_nesting_limit
             );
@@ -422,9 +435,9 @@ fn analyze_variant<'tcx>(
 
     let get_help_msg = |s_align: u64, c_size: u64| -> String {
         if s_align < c_size {
-            format!("Struct alignment is {}, which is less than cache line size {}. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align({}))]` to the struct itself.\n      note: struct likely uses repr(Rust); field offsets are compiler-version-specific.\n      Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.", s_align, c_size, c_size)
+            format!("Struct alignment is {}, which is less than cache line size {}. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align({}))]` on the struct only separates array elements, not fields within one shared instance.\n      note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.", s_align, c_size, c_size)
         } else {
-            format!("Wrap this field's type in a struct with `#[repr(align({}))]`, or insert manual padding bytes before it", c_size)
+            "Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`), or insert manual padding bytes, so each occupies its own cache line".to_string()
         }
     };
 
@@ -1054,12 +1067,37 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 .filter(|s| s.loop_body_hits > 0)
                 .count();
 
+            // v0.6.0 (F1/F2): correct remedy for the *intra-struct* false sharing these lints
+            // detect is per-field padding, NOT `#[repr(align)]` on the whole struct (which
+            // leaves the two fields' relative offsets — and the false sharing — unchanged;
+            // see plan/findings_v0.6.0_autofix_review.md). Anchor a `CachePadded<T>` wrap on
+            // the lowest-offset hot field so it shifts the rest of the cluster off the line.
+            // Emitted as MaybeIncorrect (review-only): rewriting the field type also requires
+            // updating construction sites + adding `crossbeam-utils`, so it must never be
+            // auto-applied by `cargo fix`. Exactly one lint branch below fires per `info`, and
+            // each borrows these immutably, so a single computation is shared safely.
+            let cache_padded = info.valid_primitives.iter()
+                .min_by_key(|p| p.2)
+                .map(|p| p.0)
+                .and_then(|field_idx| utils::cache_padded_fix(cx, def_id, field_idx));
+            let hot_field_names: String = {
+                let mut names: Vec<&str> = info.valid_primitives.iter()
+                    .map(|p| p.1.as_str()).collect();
+                names.dedup();
+                names.join(", ")
+            };
+
             if evidence.clone_site.is_some() && evidence.spawn_site.is_some() {
                 let msg = format!("[LF202] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
                     diag.span_note(evidence.clone_site.unwrap(), "cloned into an `Arc` here");
                     diag.span_note(evidence.spawn_site.unwrap(), "and moved into a spawned thread here");
-                    diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
+                    diag.help(format!("fields share a cache line and are accessed from different threads — pad the hot field(s) (e.g. `CachePadded`); `#[repr(align({}))]` on the struct only separates array elements, not fields within one shared instance", info.cache_line_size));
+                    if let Some(f) = &cache_padded {
+                        diag.span_suggestion(f.ty_span, format!("wrap `{}` in `CachePadded` to give it its own cache line", f.field_name), f.replacement.clone(), rustc_errors::Applicability::MaybeIncorrect);
+                        diag.note(format!("hot fields sharing the line: {}", hot_field_names));
+                        diag.note("review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml");
+                    }
                     diag.note(format!("[Thread-Sharing: Confirmed (Arc + spawn)] [Confidence: {}]", confidence));
                     diag.note(format!("confidence raw={:.1}, structural={}, usage={}", raw_score, info.total_structural, usage_score));
                     if info.hit_nesting_limit {
@@ -1070,7 +1108,12 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 let msg = format!("[LF202] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF202, info.item_span, msg, |diag| {
                     diag.span_note(channel_span, "sent across a thread boundary via channel here");
-                    diag.help(format!("fields share a cache line and are accessed from different threads — consider #[repr(align({}))] or padding", info.cache_line_size));
+                    diag.help(format!("fields share a cache line and are accessed from different threads — pad the hot field(s) (e.g. `CachePadded`); `#[repr(align({}))]` on the struct only separates array elements, not fields within one shared instance", info.cache_line_size));
+                    if let Some(f) = &cache_padded {
+                        diag.span_suggestion(f.ty_span, format!("wrap `{}` in `CachePadded` to give it its own cache line", f.field_name), f.replacement.clone(), rustc_errors::Applicability::MaybeIncorrect);
+                        diag.note(format!("hot fields sharing the line: {}", hot_field_names));
+                        diag.note("review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml");
+                    }
                     diag.note(format!("[Thread-Sharing: Confirmed (channel send)] [Confidence: {}]", confidence));
                     diag.note(format!("confidence raw={:.1}, structural={}, usage={}", raw_score, info.total_structural, usage_score));
                     if info.hit_nesting_limit {
@@ -1081,6 +1124,12 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                 let msg = format!("[LF203] confirmed cross-thread false sharing risk in `{}`", info.struct_name);
                 clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF203, info.item_span, msg, |diag| {
                     diag.span_note(scoped_span, "captured by reference in a scoped thread here");
+                    diag.help(format!("fields share a cache line and are accessed from different threads — pad the hot field(s) (e.g. `CachePadded`); `#[repr(align({}))]` on the struct only separates array elements, not fields within one shared instance", info.cache_line_size));
+                    if let Some(f) = &cache_padded {
+                        diag.span_suggestion(f.ty_span, format!("wrap `{}` in `CachePadded` to give it its own cache line", f.field_name), f.replacement.clone(), rustc_errors::Applicability::MaybeIncorrect);
+                        diag.note(format!("hot fields sharing the line: {}", hot_field_names));
+                        diag.note("review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml");
+                    }
                     diag.note(format!("[Thread-Sharing: Confirmed (scoped reference capture)] [Confidence: {}]", confidence));
                     diag.note(format!("confidence raw={:.1}, structural={}, usage={}", raw_score, info.total_structural, usage_score));
                     if info.hit_nesting_limit {
@@ -1126,6 +1175,12 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             loop_methods,
                         );
                         clippy_utils::diagnostics::span_lint_and_then(cx, LINEFAULT_LF200, info.item_span, msg, |diag| {
+                            if let Some(f) = &cache_padded {
+                                diag.help(format!("pad the hot field(s) (e.g. `CachePadded`); `#[repr(align({}))]` on the struct only separates array elements, not fields within one shared instance", info.cache_line_size));
+                                diag.span_suggestion(f.ty_span, format!("wrap `{}` in `CachePadded` to give it its own cache line", f.field_name), f.replacement.clone(), rustc_errors::Applicability::MaybeIncorrect);
+                                diag.note(format!("hot fields sharing the line: {}", hot_field_names));
+                                diag.note("review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml");
+                            }
                             diag.note(format!(
                                 "confidence raw={:.1}, structural={}, usage={}, sharing={:?}",
                                 raw_score, info.total_structural, usage_score, info.sharing

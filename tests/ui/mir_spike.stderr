@@ -7,9 +7,8 @@ LL | |     total: AtomicU64,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
    = note: `#[warn(linefault)]` on by default
 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `hot_field`, `cold_field` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
@@ -21,9 +20,8 @@ LL | |     cold_field: AtomicU64,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `progress`, `checksum` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:48:1
@@ -34,9 +32,8 @@ LL | |     checksum: AtomicUsize,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `a`, `b` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:65:1
@@ -47,9 +44,8 @@ LL | |     b: AtomicU64,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
 
 warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `readers`, `writers` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
   --> $DIR/mir_spike.rs:71:1
@@ -60,9 +56,8 @@ LL | |     writers: AtomicUsize,
 LL | | }
    | |_^
    |
-   = help: Struct alignment is 8, which is less than cache line size 128. Offset spacing is not guaranteed unless the struct is aligned. Consider adding `#[repr(align(128))]` to the struct itself.
-                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific.
-                 Add `#[repr(C)]` or `#[repr(align(N))]` for stable layout guarantees.
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `BasicCounter` are co-located AND accessed 4 times across 2 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:16:1
@@ -73,9 +68,17 @@ LL | |     total: AtomicU64,
 LL | | }
    | |_^
    |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: count, total
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: confidence raw=127.5, structural=120, usage=1, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
+help: wrap `count` in `CachePadded` to give it its own cache line
+   |
+LL -     count: AtomicU64,
+LL +     count: crossbeam_utils::CachePadded<AtomicU64>,
+   |
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `LoopyCounter` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
   --> $DIR/mir_spike.rs:32:1
@@ -86,8 +89,16 @@ LL | |     cold_field: AtomicU64,
 LL | | }
    | |_^
    |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: hot_field, cold_field
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: confidence raw=154.0, structural=120, usage=22, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+help: wrap `hot_field` in `CachePadded` to give it its own cache line
+   |
+LL -     hot_field: AtomicU64,
+LL +     hot_field: crossbeam_utils::CachePadded<AtomicU64>,
+   |
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `MatrixWorker` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
   --> $DIR/mir_spike.rs:48:1
@@ -98,8 +109,16 @@ LL | |     checksum: AtomicUsize,
 LL | | }
    | |_^
    |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: progress, checksum
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: confidence raw=178.6, structural=120, usage=220, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+help: wrap `progress` in `CachePadded` to give it its own cache line
+   |
+LL -     progress: AtomicUsize,
+LL +     progress: crossbeam_utils::CachePadded<AtomicUsize>,
+   |
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `PureDataStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:65:1
@@ -110,8 +129,16 @@ LL | |     b: AtomicU64,
 LL | | }
    | |_^
    |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: a, b
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: confidence raw=127.5, structural=120, usage=0, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+help: wrap `a` in `CachePadded` to give it its own cache line
+   |
+LL -     a: AtomicU64,
+LL +     a: crossbeam_utils::CachePadded<AtomicU64>,
+   |
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `SharedState` are co-located AND accessed 6 times across 3 impl methods (0 in loops)
   --> $DIR/mir_spike.rs:71:1
@@ -122,8 +149,16 @@ LL | |     writers: AtomicUsize,
 LL | | }
    | |_^
    |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: readers, writers
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
    = note: confidence raw=135.1, structural=120, usage=3, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+help: wrap `readers` in `CachePadded` to give it its own cache line
+   |
+LL -     readers: AtomicUsize,
+LL +     readers: crossbeam_utils::CachePadded<AtomicUsize>,
+   |
 
 warning: 10 warnings emitted
 

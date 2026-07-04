@@ -1,0 +1,15 @@
+warning: [LF101] `fetch_add` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/fix_ordering.rs:17:5
+   |
+LL |     NEXT_ID.fetch_add(1, Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^^^^^----------------^
+   |                          |
+   |                          help: replace with `Ordering::Relaxed`: `Ordering::Relaxed`
+   |
+   = help: Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: LIKELY — discarded RMW result — no thread reads and reacts to this value
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: 1 warning emitted
+

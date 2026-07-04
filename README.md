@@ -256,8 +256,16 @@ automatically** — it will rewrite `Ordering::SeqCst` to a weaker ordering (`Re
   the suggestion to `HEURISTIC` on purpose, so those are never auto-downgraded.
 
 > Rule of thumb: treat a `cargo fix` ordering change like a hand-written one — it alters
-> concurrency semantics. Review it, don't rubber-stamp it. (A dedicated, safety-gated `--fix`
-> workflow with padding fixes is planned for v0.6.0.)
+> concurrency semantics. Review it, don't rubber-stamp it.
+
+**False-sharing padding fixes (LF200–204, since v0.6.0)** carry a
+`crossbeam_utils::CachePadded<T>` suggestion tagged `MaybeIncorrect`, so `cargo fix` **never**
+applies them automatically. Wrapping a field's type also requires updating every construction site
+(`T::new(..)` → `CachePadded::new(T::new(..))`) and adding `crossbeam-utils` — a multi-site edit that
+must be reviewed, not auto-applied. The suggestion and its notes are shown in the diagnostic to guide
+that reviewed change. (`#[repr(align(N))]` is intentionally *not* suggested for fields within one
+struct — it moves the struct start, not the siblings, so it does not resolve intra-struct false
+sharing.)
 
 ---
 

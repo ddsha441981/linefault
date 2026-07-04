@@ -1,0 +1,15 @@
+warning: [LF100] `store` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/fix_ordering_mutex.rs:19:5
+   |
+LL |     COUNTER.store(5, Ordering::SeqCst);
+   |     ^^^^^^^^^^^^^^^^^----------------^
+   |                      |
+   |                      help: replace with `Ordering::Relaxed`: `Ordering::Relaxed`
+   |
+   = help: A Mutex/RwLock guard is held across this atomic access. If this atomic is protected by that lock, `Ordering::Relaxed` is sufficient — the lock provides Acquire/Release (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: LIKELY — a lock guard is live (its scope covers this access); lock boundaries already provide ordering
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: 1 warning emitted
+
