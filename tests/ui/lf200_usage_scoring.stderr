@@ -56,7 +56,7 @@ LL -     reads: AtomicU64,
 LL +     reads: crossbeam_utils::CachePadded<AtomicU64>,
    |
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `NoImplStruct` are co-located AND accessed 0 times across 0 impl methods (0 in loops)
+warning: [LF201] [Structural-only] fields in `NoImplStruct` are co-located but had ZERO observed intra-crate access — structural false-sharing hint (LF200 requires an observed usage signal)
   --> $DIR/lf200_usage_scoring.rs:27:1
    |
 LL | / struct NoImplStruct {
@@ -65,16 +65,9 @@ LL | |     y: AtomicUsize,
 LL | | }
    | |_^
    |
-   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
-   = note: hot fields sharing the line: x, y
-   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
-   = note: confidence raw=127.5, structural=120, usage=0, sharing=Possible
-   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
-help: wrap `x` in `CachePadded` to give it its own cache line
-   |
-LL -     x: AtomicUsize,
-LL +     x: crossbeam_utils::CachePadded<AtomicUsize>,
-   |
+   = note: structural=120, usage=0 (raw=127.5, sharing=Possible); reported as low-confidence LF201, not LF200, because no intra-crate access was observed
+   = note: Note: usage score reflects intra-crate impl methods only. If this type is hot in downstream crates, its usage is invisible here — review manually.
+   = note: `#[warn(linefault_lf201)]` on by default
 
 warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `LightStruct` are co-located AND accessed 2 times across 1 impl methods (0 in loops)
   --> $DIR/lf200_usage_scoring.rs:33:1

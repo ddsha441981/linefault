@@ -1,0 +1,36 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `reads`, `writes` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/hot_usage_still_lf200.rs:10:1
+   |
+LL | / struct HotPair {
+LL | |     reads: AtomicU64,
+LL | |     writes: AtomicU64,
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `HotPair` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
+  --> $DIR/hot_usage_still_lf200.rs:10:1
+   |
+LL | / struct HotPair {
+LL | |     reads: AtomicU64,
+LL | |     writes: AtomicU64,
+LL | | }
+   | |_^
+   |
+   = help: pad the hot field(s) (e.g. `CachePadded`); `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance
+   = note: hot fields sharing the line: reads, writes
+   = note: review-only: also change each construction site to `CachePadded::new(...)` and add `crossbeam-utils` to Cargo.toml
+   = note: confidence raw=154.0, structural=120, usage=22, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf200)]` on by default
+help: wrap `reads` in `CachePadded` to give it its own cache line
+   |
+LL -     reads: AtomicU64,
+LL +     reads: crossbeam_utils::CachePadded<AtomicU64>,
+   |
+
+warning: 2 warnings emitted
+

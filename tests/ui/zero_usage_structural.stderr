@@ -1,0 +1,28 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `x`, `y` are clustered (span < 128 bytes, offsets 0, 8). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/zero_usage_structural.rs:13:1
+   |
+LL | / struct StructuralOnly {
+LL | |     x: AtomicU64,
+LL | |     y: AtomicU64,
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [LF201] [Structural-only] fields in `StructuralOnly` are co-located but had ZERO observed intra-crate access — structural false-sharing hint (LF200 requires an observed usage signal)
+  --> $DIR/zero_usage_structural.rs:13:1
+   |
+LL | / struct StructuralOnly {
+LL | |     x: AtomicU64,
+LL | |     y: AtomicU64,
+LL | | }
+   | |_^
+   |
+   = note: structural=120, usage=0 (raw=127.5, sharing=Possible); reported as low-confidence LF201, not LF200, because no intra-crate access was observed
+   = note: Note: usage score reflects intra-crate impl methods only. If this type is hot in downstream crates, its usage is invisible here — review manually.
+   = note: `#[warn(linefault_lf201)]` on by default
+
+warning: 2 warnings emitted
+
