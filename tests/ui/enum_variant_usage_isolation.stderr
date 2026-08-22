@@ -1,0 +1,59 @@
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `Hot::counter_a`, `Hot::counter_b` are clustered (span < 128 bytes, offsets 8, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/enum_variant_usage_isolation.rs:14:1
+   |
+LL | / enum CacheShard {
+LL | |     Hot {
+LL | |         counter_a: AtomicU64,
+LL | |         counter_b: AtomicU64,
+...  |
+LL | |     },
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
+   = note: `#[warn(linefault)]` on by default
+
+warning: [Type Confidence: High] [Alignment: Unconfirmed] Heuristic: concurrent primitives `Cold::stale_a`, `Cold::stale_b` are clustered (span < 128 bytes, offsets 8, 16). This is a structural heuristic and not a guaranteed false-sharing issue.
+  --> $DIR/enum_variant_usage_isolation.rs:14:1
+   |
+LL | / enum CacheShard {
+LL | |     Hot {
+LL | |         counter_a: AtomicU64,
+LL | |         counter_b: AtomicU64,
+...  |
+LL | |     },
+LL | | }
+   | |_^
+   |
+   = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
+                 note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
+
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `CacheShard::Hot` are co-located AND accessed 2 times across 1 impl methods (2 in loops)
+  --> $DIR/enum_variant_usage_isolation.rs:15:5
+   |
+LL | /     Hot {
+LL | |         counter_a: AtomicU64,
+LL | |         counter_b: AtomicU64,
+LL | |     },
+   | |_____^
+   |
+   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
+   = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
+   = note: `#[warn(linefault_lf200)]` on by default
+
+warning: [LF201] [Structural-only] fields in `CacheShard::Cold` are co-located but had ZERO observed intra-crate access — structural false-sharing hint (LF200 requires an observed usage signal)
+  --> $DIR/enum_variant_usage_isolation.rs:19:5
+   |
+LL | /     Cold {
+LL | |         stale_a: AtomicU64,
+LL | |         stale_b: AtomicU64,
+LL | |     },
+   | |_____^
+   |
+   = note: structural=120, usage=0 (raw=127.5, sharing=Possible); reported as low-confidence LF201, not LF200, because no intra-crate access was observed
+   = note: Note: usage score reflects intra-crate impl methods only. If this type is hot in downstream crates, its usage is invisible here — review manually.
+   = note: `#[warn(linefault_lf201)]` on by default
+
+warning: 4 warnings emitted
+

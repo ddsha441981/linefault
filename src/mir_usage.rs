@@ -40,10 +40,12 @@ pub struct FieldUsageStats {
     pub method_count: u32,
 }
 
+pub type FieldKey = (Option<u32>, usize);
+
 /// Result of MIR usage analysis for a single struct.
 #[derive(Debug, Default)]
 pub struct StructUsageReport {
-    pub field_stats: HashMap<usize, FieldUsageStats>,
+    pub field_stats: HashMap<FieldKey, FieldUsageStats>,
     pub methods_analyzed: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -551,15 +553,15 @@ fn analyze_mir_body_for_struct<'tcx>(
     body: &mir::Body<'tcx>,
     target_def_id: DefId,
     loop_blocks: &HashMap<BasicBlock, u32>,
-) -> HashMap<usize, FieldUsageStats> {
-    let mut field_stats: HashMap<usize, FieldUsageStats> = HashMap::new();
+) -> HashMap<FieldKey, FieldUsageStats> {
+    let mut field_stats: HashMap<FieldKey, FieldUsageStats> = HashMap::new();
 
     // Build a map of locals that are references to fields of our target struct.
     // In MIR, `self.field.fetch_add()` becomes:
     //   _3 = &(*_1).0           // Ref rvalue creating a temporary
     //   _4 = AtomicU64::fetch_add(move _3, ...)  // Call using the temporary
     // We need to trace _3 back to field index 0.
-    let mut ref_to_field: HashMap<mir::Local, usize> = HashMap::new();
+    let mut ref_to_field: HashMap<mir::Local, FieldKey> = HashMap::new();
 
     // First pass: scan all Assign statements to build ref_to_field map
     for bb_data in body.basic_blocks.iter() {
@@ -673,15 +675,17 @@ fn analyze_mir_body_for_struct<'tcx>(
 /// Handles patterns like:
 ///   `(*_1).0`  where _1: &MyStruct  → field index 0
 ///   `_1.0`     where _1: MyStruct   → field index 0
+///   `((*_1) as VariantX).0` → variant X, field index 0
 fn extract_struct_field_access<'tcx>(
     body: &mir::Body<'tcx>,
     place: &mir::Place<'tcx>,
     target_def_id: DefId,
-) -> Option<usize> {
+) -> Option<FieldKey> {
     // Get the base local's type
     let mut current_ty = body.local_decls[place.local].ty;
 
-    let mut last_field_on_target: Option<usize> = None;
+    let mut last_field_on_target: Option<FieldKey> = None;
+    let mut pending_variant: Option<u32> = None;
 
     for proj in place.projection.iter() {
         match proj {
@@ -692,15 +696,25 @@ fn extract_struct_field_access<'tcx>(
                     ty::RawPtr(inner, _) => *inner,
                     _ => current_ty,
                 };
+                // Deref may reveal the enum type; variant is set by Downcast before Field
             }
             mir::ProjectionElem::Field(field, field_ty) => {
-                // Check if current_ty is our target struct
+                // Check if current_ty is our target struct/enum
                 if let ty::Adt(adt_def, _) = current_ty.kind() {
                     if adt_def.did() == target_def_id {
-                        last_field_on_target = Some(field.as_usize());
+                        last_field_on_target = Some((pending_variant, field.as_usize()));
                     }
                 }
+                pending_variant = None;
                 current_ty = field_ty;
+            }
+            // v0.6.4 (F-A): Downcast pinpoints the variant within an enum.
+            // Record it so the subsequent Field access is variant-aware.
+            // Nested ADTs (e.g. accessing a field of an inner enum inside
+            // our enum variant) are guarded by the target_def_id check above —
+            // only the matching variant's own fields get recorded.
+            mir::ProjectionElem::Downcast(_, vidx) => {
+                pending_variant = Some(vidx.as_u32());
             }
             _ => {}
         }
@@ -766,9 +780,9 @@ fn visit_rvalue_places_typed<'tcx>(
     body: &mir::Body<'tcx>,
     rvalue: &mir::Rvalue<'tcx>,
     target_def_id: DefId,
-    mut callback: impl FnMut(usize),
+    mut callback: impl FnMut(FieldKey),
 ) {
-    let check = |place: &mir::Place<'tcx>, cb: &mut dyn FnMut(usize)| {
+    let check = |place: &mir::Place<'tcx>, cb: &mut dyn FnMut(FieldKey)| {
         if let Some(idx) = extract_struct_field_access(body, place, target_def_id) {
             cb(idx);
         }
@@ -952,14 +966,19 @@ pub fn compute_confidence(structural_score: u32, usage_score: u64, is_init_once_
 ///
 /// v0.4.1: Now accepts per-field ConcurrencyClass map to apply
 /// type-aware discounts (NeverShareable=0, InitOnceSync=0.5x).
+///
+/// v0.6.4 (F-A): variant filters field_stats to only this enum variant's
+/// fields. Structs pass `None`.
 pub fn compute_usage_score(
     report: &StructUsageReport,
     field_indices: &[usize],
     field_classes: &HashMap<usize, ConcurrencyClass>,
+    variant: Option<u32>,
 ) -> u64 {
     field_indices.iter()
         .filter_map(|idx| {
-            let stats = report.field_stats.get(idx)?;
+            let key = (variant, *idx);
+            let stats = report.field_stats.get(&key)?;
             let class = field_classes.get(idx).copied().unwrap_or(ConcurrencyClass::Normal);
             Some(compute_field_score(stats, class))
         })
@@ -1028,10 +1047,14 @@ impl<'tcx> LateLintPass<'tcx> for MirUsageSpike {
                 let mut sorted_fields: Vec<_> = report.field_stats.iter().collect();
                 sorted_fields.sort_by_key(|(idx, _)| *idx);
 
-                for (field_idx, stats) in sorted_fields {
+                for ((variant, field_idx), stats) in sorted_fields {
+                    let label = match variant {
+                        Some(v) => format!("variant[{}].{}", v, field_idx),
+                        None => format!("field[{}]", field_idx),
+                    };
                     diag.note(format!(
-                        "field[{}]: reads={}, writes={}, atomic_ops={}, loop_hits={}, nested_loop_hits={}, methods={}",
-                        field_idx,
+                        "{}: reads={}, writes={}, atomic_ops={}, loop_hits={}, nested_loop_hits={}, methods={}",
+                        label,
                         stats.direct_reads,
                         stats.direct_writes,
                         stats.atomic_ops,
