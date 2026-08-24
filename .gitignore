@@ -5,3 +5,6 @@
 # Scratch / debug artifacts (F5, v0.5.1) — keep the repo root clean
 /*.txt
 /test_*.rs
+
+# Verification harness local run logs (F-G, v0.6.4)
+scripts/*.log
