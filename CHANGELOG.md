@@ -2,6 +2,64 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.4] - 2026-08-25
+### Theme: enum variant usage isolation (false LF200) + CAS failure-ordering coverage
+Two P1 findings from the v0.6.3 review (`plan/findings_v0.6.3_gstack_review.md`), plus a
+tooling/CI hygiene batch. The LF200 fix is the last known genuine false-positive class: on enums,
+every variant's field-N collapsed into one usage bucket, so a never-touched variant borrowed a hot
+sibling's access counts.
+
+### Fixed
+- **[LF200] Enum cross-variant field-usage contamination:** `extract_struct_field_access`
+  (`src/mir_usage.rs`) ignored `ProjectionElem::Downcast` — enum access `((*_1) as VariantX).0`
+  recorded a bare field index with no variant, so `StructUsageReport.field_stats` (one map per
+  `def_id`) merged all variants together. A cold variant therefore read a hot variant's
+  `usage_score` and emitted `LF200` with borrowed evidence. Field stats are now keyed by
+  `FieldKey = (Option<u32>, usize)` = `(variant_idx, field_idx)` (`None` = struct, no Downcast),
+  `compute_usage_score` takes the variant to filter on, and `StructRiskInfo` carries `variant_idx`.
+  Struct paths are unaffected by construction (their key is always `(None, idx)`).
+  - Behavioural consequence: a cold variant's `usage_score` drops to 0, so the v0.6.2 zero-usage
+    gate reroutes it to **`LF201 [Structural-only]`** — nothing is silenced, the label is just
+    honest. Genuinely-accessed variants keep `LF200` with their own (smaller, correct) counts:
+    `enum_multi_variant`'s two variants go from a contaminated `usage=4` to `usage=2` each.
+
+### Added
+- **CAS failure-ordering `SeqCst` detection (extends v0.5.0 M5):** `src/memory_ordering.rs`
+  inspected only `args[n-2]` (the success ordering) on `compare_exchange`/`compare_exchange_weak`,
+  which v0.5.0 documented as a deliberate scope limit. Both orderings are now checked
+  independently via a new `CasOrderingKind` (`Simple` / `CasSuccess` / `CasFailure`); success
+  suggests `AcqRel`, failure suggests `Acquire` (a failure ordering is the ordering of the observed
+  *load* and can only be `SeqCst`/`Acquire`/`Relaxed` — never `Release`/`AcqRel`). Emitted as
+  `LF100` at `Heuristic` confidence, capped by `barrier_protocol` like the existing branches.
+  - `success = SeqCst, failure = SeqCst` produces **two** warnings, each with its own token-span
+    suggestion — intentional, and consistent with the per-token M6 auto-fix design.
+
+### Infrastructure
+- **Verification harness** (`scripts/run_verification.sh`): each panel crate's short SHA is now
+  recorded in the reports (`local` for non-git panel dirs), making the README validation numbers
+  reproducible after a panel `git pull`; the markdown report's `## Per-crate detail` heading is
+  actually filled (per-crate blocks previously went only to the `.txt`, while the README links the
+  `.md`); `set -o pipefail`; empty-string fallbacks for the git metadata (`set -u` catches unset,
+  not empty, and an empty hash produced a malformed report filename); a startup warning when
+  `grep -P` is unavailable, which had been silently zeroing the unique-struct counts; and `CRATES`
+  is overridable from the environment for subset runs.
+- **CI** (`.github/workflows/ci.yml`): top-level `permissions: contents: read`;
+  `cargo-dylint`/`dylint-link` pinned to `6.0.1` to match the `dylint_linting` dependency (an
+  unpinned `7.x` would have broken CI non-reproducibly on unrelated PRs); `actions/checkout` and
+  `actions/cache` bumped to `@v4`.
+- **Hygiene:** `.gitignore` now covers `scripts/*.log` (the root-anchored `/*.txt` never did), and
+  the superseded `verification_v0.6.3_efe8c60.txt` report was removed so only one v0.6.3 report
+  remains in-repo.
+
+### Notes
+- **Verified:** 28 UI + 1 unit test green. New fixtures `enum_variant_usage_isolation`
+  (hot variant → `LF200`, cold variant → `LF201`) and `cas_failure_seqcst` (`Relaxed/SeqCst` → 1
+  warning, `SeqCst/SeqCst` → 2, `SeqCst/Relaxed` → 1). Re-blessed: `enum_multi_variant.stderr`
+  (de-contaminated usage counts, both variants still `LF200`) and `cas_refcount.stderr`
+  (span shift only, from the updated file header — failure orderings there are `Relaxed`, so no
+  new warnings). External panel subset: 6/6 PASS, **0 panics/ICE**, crossbeam `LF200` unchanged
+  at 3.
+
 ## [0.6.3] - 2026-07-04
 ### Theme: verification harness correctness — accurate per-lint counts, self-identifying reports
 Tooling-only release (no lint-logic changes). The external-crate verification script
