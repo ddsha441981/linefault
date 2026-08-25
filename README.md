@@ -323,13 +323,12 @@ They solve different problems.
 <a name="-real-world-validation"></a>
 ### 🛡️ Real-World Validation
 
-*Last run: LineFault v0.6.3 (branch `fix/verification-script-counting`, commit `ee3484b`), 2026-07-04, Rust nightly-2026-04-16, x86_64 (128-byte cache line). Counts are `warning: [LF…]` headers from the `scripts/run_verification.sh` harness; full report in [`scripts/verification_latest.md`](scripts/verification_latest.md).*
+*Last run: LineFault v0.6.4 (branch `fix/v0.6.4-enum-usage-isolation`, commit `ab40ba3`), 2026-08-25, Rust nightly-2026-04-16, x86_64 (128-byte cache line). Cold run — every panel crate `cargo clean`ed first. Counts are `warning: [LF…]` headers from the `scripts/run_verification.sh` harness; per-crate panel SHAs and full detail in [`scripts/verification_latest.md`](scripts/verification_latest.md).*
 
 | Crate | Version | Warns | LF200 | LF201 | Ordering (LF10x) | ICE | Notes |
 |---|---|---|---|---|---|---|---|
-| **tokio** | 1.52.3 | 120 | 10 | 17 | 54 | 0 | Largest atomic surface; CAS (`compare_exchange`/`swap`) drives the ordering hits |
-| **crossbeam** | 0.8.4 | 124 | 3 | 7 | 102 | 0 | Lock-free core; v0.6.1 lock-filter + v0.6.2 usage-gate cut LF200 20→3, with 7 zero-usage structs demoted to LF201 |
-| **warp** (workspace) | git | 53 | 6 | 12 | 15 | 0 | Heavy but stable; no fake `HIGH` labels |
+| **tokio** | 1.52.3 | 135 | 10 | 17 | 69 | 0 | Largest atomic surface; CAS (`compare_exchange`/`swap`) drives the ordering hits — 15 of them are the new v0.6.4 CAS *failure*-ordering checks |
+| **crossbeam** | 0.8.4 | 128 | 3 | 7 | 106 | 0 | Lock-free core; v0.6.1 lock-filter + v0.6.2 usage-gate cut LF200 20→3, with 7 zero-usage structs demoted to LF201; 4 new failure-ordering hits in v0.6.4 |
 | **rayon** | 1.12.0 | 26 | 3 | 2 | 11 | 0 | Worker-state suppression holds |
 | **parking_lot** | 0.12.5 | 0 | 0 | 0 | 0 | 0 | Pure lock crate → correctly silent |
 | **dashmap** | 7.0.0-rc2 | 0 | 0 | 0 | 0 | 0 | Lock-based sharding + `CachePadded` → correctly silent (no false positives) |
@@ -337,12 +336,20 @@ They solve different problems.
 | **pulse_map** | 0.6.0 | 2 | 1 | 0 | 0 | 0 | — |
 | **torture_test** | local | 23 | 0 | 6 | 0 | 0 | `#[repr(packed)]` + atomic → `deny` exit 1, as intended |
 | **torture_tests** | local | 21 | 0 | 8 | 0 | 0 | Packed-atomic torture suite → `deny` exit 1, by design |
-| **TOTAL** | **10/10 pass** | **369** | **23** | **52** | **182** | **0** | 0 panics/ICE across all crates |
+| **TOTAL** | **9/9 pass** | **335** | **17** | **40** | **186** | **0** | 0 panics/ICE across all crates |
+
+> **`warp` (workspace, git) was not re-run for v0.6.4** and is therefore absent from the table above.
+> Its last measurement, at v0.6.3, was 53 warns / 6 LF200 / 12 LF201 / 15 LF10x, **0 ICE** — a full
+> run takes ~10 minutes on its own. Those numbers predate the v0.6.4 CAS failure-ordering check, so
+> its LF10x would likely be higher today. The `LF200 23 → 17` and `LF201 52 → 40` deltas versus the
+> v0.6.3 table are **entirely warp's absence**, not a behaviour change: every crate re-run in v0.6.4
+> reported identical LF200 and LF201 counts to v0.6.3.
 
 **What this shows (and doesn't):**
-- **Robustness:** zero `rustc` ICEs across all 10 crates, including the heaviest (`warp` workspace) — 10/10 passed.
+- **Robustness:** zero `rustc` ICEs across all 9 re-run crates — 9/9 passed (and 10/10 including `warp` when it was last run, at v0.6.3).
 - **No spraying:** crates that use locks or no atomics (`parking_lot`, `dashmap`, `hashbrown`) produce **0** ordering/false-sharing warnings — LineFault is silent when there's nothing to say.
-- **Usage-aware honesty (v0.6.2):** 52 structurally-risky-but-zero-usage structs are surfaced as the low-confidence `LF201` hint rather than escalated to `LF200 [VERY_HIGH]` — e.g. 7 of crossbeam's former LF200 hits now correctly report as LF201.
+- **Usage-aware honesty (v0.6.2):** 40 structurally-risky-but-zero-usage structs are surfaced as the low-confidence `LF201` hint rather than escalated to `LF200 [VERY_HIGH]` — e.g. 7 of crossbeam's former LF200 hits now correctly report as LF201.
+- **CAS failure orderings are real (v0.6.4):** 19 of the 186 ordering hits are `SeqCst` *failure* orderings that no earlier release inspected — 15 in tokio, 4 in crossbeam.
 - These are **counts of heuristic flags**, not confirmed bugs or measured speedups. Reproduce them yourself with `scripts/run_verification.sh` (see [Installation & Usage](#-installation--usage)).
 
 ---

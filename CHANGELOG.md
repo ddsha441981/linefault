@@ -57,8 +57,14 @@ sibling's access counts.
   warning, `SeqCst/SeqCst` → 2, `SeqCst/Relaxed` → 1). Re-blessed: `enum_multi_variant.stderr`
   (de-contaminated usage counts, both variants still `LF200`) and `cas_refcount.stderr`
   (span shift only, from the updated file header — failure orderings there are `Relaxed`, so no
-  new warnings). External panel subset: 6/6 PASS, **0 panics/ICE**, crossbeam `LF200` unchanged
-  at 3.
+  new warnings).
+- **External panel (cold run, 9 crates, `warp` excluded — it needs ~10 min alone):** 9/9 PASS,
+  **0 panics/ICE**; 335 warnings / `LF200` 17 / `LF201` 40 / `LF10x` 186. Two things worth reading
+  off it: (1) **every re-run crate reported the same `LF200`/`LF201` counts as v0.6.3** — F-A shifted
+  nothing on the panel, because none of these crates has the hot/cold-variant pattern; the fix is
+  pinned by the UI fixture, not by panel counts. (2) **`LF10x` rose by 19, all of it F-B** — tokio
+  54→69 and crossbeam 102→106, matching exactly the 15 and 4 failure-ordering diagnostics found in
+  their output, so `SeqCst` failure orderings do occur in production code.
 
 ## [0.6.3] - 2026-07-04
 ### Theme: verification harness correctness — accurate per-lint counts, self-identifying reports
