@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.6.4] - 2026-08-25
+## [0.6.4] - 2026-09-05
 ### Theme: enum variant usage isolation (false LF200) + CAS failure-ordering coverage
 Two P1 findings from the v0.6.3 review (`plan/findings_v0.6.3_gstack_review.md`), plus a
 tooling/CI hygiene batch. The LF200 fix is the last known genuine false-positive class: on enums,
