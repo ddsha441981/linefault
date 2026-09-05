@@ -29,7 +29,7 @@ LL | | }
    = help: Struct alignment is 8, which is less than cache line size 128. Pad the clustered field(s) (e.g. `crossbeam_utils::CachePadded<T>`) so each occupies its own cache line; `#[repr(align(128))]` on the struct only separates array elements, not fields within one shared instance.
                  note: struct likely uses repr(Rust); field offsets are compiler-version-specific — add `#[repr(C)]` for a stable layout.
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shard::Counters` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shard::Counters` are co-located AND accessed 4 times across 1 impl methods (4 in loops)
   --> $DIR/enum_multi_variant.rs:15:5
    |
 LL | /     Counters {
@@ -38,11 +38,11 @@ LL | |         writes: AtomicU64,
 LL | |     },
    | |_____^
    |
-   = note: confidence raw=137.5, structural=120, usage=4, sharing=Possible
+   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
    = note: `#[warn(linefault_lf200)]` on by default
 
-warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shard::Metrics` are co-located AND accessed 4 times across 1 impl methods (2 in loops)
+warning: [LF200] [VERY_HIGH] [Alignment: Unconfirmed] fields in `Shard::Metrics` are co-located AND accessed 4 times across 1 impl methods (4 in loops)
   --> $DIR/enum_multi_variant.rs:20:5
    |
 LL | /     Metrics {
@@ -51,7 +51,7 @@ LL | |         misses: AtomicU64,
 LL | |     },
    | |_____^
    |
-   = note: confidence raw=137.5, structural=120, usage=4, sharing=Possible
+   = note: confidence raw=131.9, structural=120, usage=2, sharing=Possible
    = note: Note: usage score reflects intra-crate impl methods only. Downstream usage patterns are not visible to this analysis.
 
 warning: 4 warnings emitted

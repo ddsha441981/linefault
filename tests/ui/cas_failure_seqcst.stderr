@@ -1,0 +1,67 @@
+warning: [LF100] `compare_exchange` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/cas_failure_seqcst.rs:16:17
+   |
+LL |           let _ = self.value.compare_exchange(
+   |  _________________^
+LL | |             0, 1,
+LL | |             Ordering::Relaxed,
+LL | |             Ordering::SeqCst,   // failure = SeqCst → should warn
+   | |             ---------------- help: replace with `Ordering::Acquire`: `Ordering::Acquire`
+LL | |         );
+   | |_________^
+   |
+   = help: `compare_exchange` uses SeqCst for its failure ordering. `Ordering::Acquire` is usually sufficient — failure ordering is the load observed on CAS failure, which only needs Acquire semantics (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HEURISTIC — CAS failure ordering — Acquire typically suffices, failure can only be SeqCst/Acquire/Relaxed
+   = note: `#[warn(linefault_memory_ordering)]` on by default
+
+warning: [LF100] `compare_exchange` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/cas_failure_seqcst.rs:25:17
+   |
+LL |           let _ = self.value.compare_exchange(
+   |  _________________^
+LL | |             0, 1,
+LL | |             Ordering::SeqCst,
+   | |             ---------------- help: replace with `Ordering::AcqRel`: `Ordering::AcqRel`
+LL | |             Ordering::SeqCst,   // both SeqCst → both should warn
+LL | |         );
+   | |_________^
+   |
+   = help: `compare_exchange` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HEURISTIC — CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency
+
+warning: [LF100] `compare_exchange` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/cas_failure_seqcst.rs:25:17
+   |
+LL |           let _ = self.value.compare_exchange(
+   |  _________________^
+LL | |             0, 1,
+LL | |             Ordering::SeqCst,
+LL | |             Ordering::SeqCst,   // both SeqCst → both should warn
+   | |             ---------------- help: replace with `Ordering::Acquire`: `Ordering::Acquire`
+LL | |         );
+   | |_________^
+   |
+   = help: `compare_exchange` uses SeqCst for its failure ordering. `Ordering::Acquire` is usually sufficient — failure ordering is the load observed on CAS failure, which only needs Acquire semantics (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HEURISTIC — CAS failure ordering — Acquire typically suffices, failure can only be SeqCst/Acquire/Relaxed
+
+warning: [LF100] `compare_exchange` uses SeqCst (mfence, ~88 cycles) — stronger than required.
+  --> $DIR/cas_failure_seqcst.rs:34:17
+   |
+LL |           let _ = self.value.compare_exchange(
+   |  _________________^
+LL | |             0, 1,
+LL | |             Ordering::SeqCst,
+   | |             ---------------- help: replace with `Ordering::AcqRel`: `Ordering::AcqRel`
+LL | |             Ordering::Relaxed,  // failure = Relaxed → no warn
+LL | |         );
+   | |_________^
+   |
+   = help: `compare_exchange` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required (mov on x86_64, ~0 cycles).
+   = note: estimated gain: ~100% reduction in barrier overhead on this operation
+   = note: confidence: HEURISTIC — CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency
+
+warning: 4 warnings emitted
+

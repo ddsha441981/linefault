@@ -1,7 +1,8 @@
 // M7 (v0.5.0): CAS support test — `compare_exchange` / `compare_exchange_weak`.
-// v0.4.6 tak ye poori tarah skip the. Ab success-ordering (args[n-2]) SeqCst detect hoti
-// hai aur LF100 fire hota hai with AcqRel suggestion. Failure-ordering (last arg) ko touch
-// nahi karte. Koi fence/store-load protocol nahi hai yahan → koi barrier-note nahi.
+// v0.4.6 tak ye poori tarah skip the. v0.6.4 (F-B) se dono success-ordering (args[n-2])
+// aur failure-ordering (args[n-1]) SeqCst detect hote hain — LF100 fire hota hai with
+// AcqRel (success) / Acquire (failure) suggestion. Koi fence/store-load protocol nahi
+// hai yahan → koi barrier-note nahi.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

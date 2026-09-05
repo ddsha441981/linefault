@@ -19,6 +19,7 @@
 # other crates are expected to exit 0).
 
 set -u
+set -o pipefail
 
 # ── Setup ───────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,12 +33,13 @@ VERSION=$(grep -m1 '^version' "$LINEFAULT_DIR/Cargo.toml" | sed -E 's/.*"([^"]+)
 GITHASH=$(cd "$LINEFAULT_DIR" && git rev-parse --short HEAD 2>/dev/null)
 BRANCH=$(cd "$LINEFAULT_DIR" && git rev-parse --abbrev-ref HEAD 2>/dev/null)
 BRANCH_LINE=$(cd "$LINEFAULT_DIR" && git log --oneline -1 2>/dev/null)
+GITHASH=${GITHASH:-unknown}; BRANCH=${BRANCH:-unknown}; BRANCH_LINE=${BRANCH_LINE:-unknown}
 RUN_DATE=$(date '+%Y-%m-%d %H:%M:%S %Z')
 
 RESULT="$SCRIPT_DIR/verification_v${VERSION}_${GITHASH}.txt"
 RESULT_MD="$SCRIPT_DIR/verification_v${VERSION}_${GITHASH}.md"
 
-CRATES="dashmap parking_lot crossbeam hashbrown pulse_map rayon tokio torture_test torture_tests warp"
+CRATES="${CRATES:-dashmap parking_lot crossbeam hashbrown pulse_map rayon tokio torture_test torture_tests warp}"
 
 # ── Colors (terminal only; reports stay plain) ──────────────────────────────
 if [[ -t 1 ]]; then
@@ -56,6 +58,10 @@ fi
 
 # count_header <output> <code-regex>  → anchored diagnostic headers only
 count_header() { grep -cE "^warning: \[($2)\]" <<< "$1"; }
+
+# GNU grep -P is required by count_unique_structs; without it counts read 0.
+grep -qoP x <<< x 2>/dev/null || \
+    printf 'WARNING: grep -P unsupported here — unique-struct counts will read 0.\n' >&2
 
 # count_unique_structs <output> <code-regex>  → de-duped by struct name
 count_unique_structs() {
@@ -108,6 +114,7 @@ for d in $CRATES; do
     fi
 
     cd "$d" || continue
+    CRATE_SHA=$(git rev-parse --short HEAD 2>/dev/null); CRATE_SHA=${CRATE_SHA:-local}
     cargo clean 2>/dev/null
 
     START=$(date +%s)
@@ -154,6 +161,7 @@ for d in $CRATES; do
         echo "┌─────────────────────────────────────────────"
         echo "│ TEST: $d   [$STATUS]   (${SECS}s)"
         echo "└─────────────────────────────────────────────"
+        printf '  %-22s %s\n' "Panel SHA:" "$CRATE_SHA"
         printf '  %-22s %s\n' "Warnings (headers):" "$WARNINGS"
         printf '  %-22s %s\n' "Panics/ICE:" "$PANICS"
         printf '  %-22s %s   (unique structs: %s)\n' "LF200 hits:" "$LF200" "$LF200_U"
@@ -165,6 +173,25 @@ for d in $CRATES; do
         printf '  %-22s %s\n' "Nesting notes:" "$NESTING"
         printf '  %-22s %s (expected %s)\n' "Exit code:" "$EXIT" "$EXP"
     } >> "$RESULT"
+
+    # Same detail, Markdown flavour (F-D: the .md heading used to sit empty).
+    {
+        echo "### $d — $STATUS (${SECS}s, panel \`$CRATE_SHA\`)"
+        echo
+        echo "| Metric | Value |"
+        echo "|--------|-------|"
+        echo "| Warnings (headers) | $WARNINGS |"
+        echo "| Panics/ICE | $PANICS |"
+        echo "| LF200 hits | $LF200 (unique structs: $LF200_U) |"
+        echo "| LF201 hits | $LF201 (unique structs: $LF201_U) |"
+        echo "| LF204 hits | $LF204 |"
+        echo "| LF100/101/102 hits | $LF10X |"
+        echo "| LF202/203 hits | $LF20X |"
+        echo "| Phase4 generic tags | $PHASE4 |"
+        echo "| Nesting notes | $NESTING |"
+        echo "| Exit code | $EXIT (expected $EXP) |"
+        echo
+    } >> "$RESULT_MD"
 
     # Collect for summary + totals.
     S_CRATE+=("$d"); S_STATUS+=("$STATUS"); S_WARN+=("$WARNINGS"); S_PANIC+=("$PANICS")

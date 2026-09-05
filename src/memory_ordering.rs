@@ -1,8 +1,17 @@
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_session::{declare_lint, declare_lint_pass};
-use rustc_hir::{ExprKind, QPath};
+use rustc_hir::{Expr, ExprKind, QPath};
 use clippy_utils::diagnostics::span_lint_and_then;
 use serde::Deserialize;
+
+/// Which CAS ordering slot is being checked.
+/// v0.6.4 (F-B): success and failure are checked independently.
+#[derive(Clone, Copy)]
+enum CasOrderingKind {
+    Simple,      // non-CAS ops: single ordering arg
+    CasSuccess,  // CAS args[n-2]
+    CasFailure,  // CAS args[n-1]
+}
 
 /// Evidence level backing an ordering-downgrade suggestion.
 ///
@@ -170,152 +179,168 @@ impl<'tcx> LateLintPass<'tcx> for MemoryOrdering {
         );
         if !is_cas && !is_simple { return; }
 
-        // Simple ops → ordering last arg. CAS → success ordering = args[len-2] (failure last).
-        let ordering_arg = if is_cas {
+        // v0.6.4 (F-B): build a list of ordering args to check. Simple ops have one;
+        // CAS has two (success + failure). We loop and emit one warning per SeqCst arg.
+        let ordering_checks: Vec<(&Expr<'_>, CasOrderingKind)> = if is_cas {
             let n = args.len();
             if n < 2 { return; }
-            &args[n - 2]
+            vec![(&args[n - 2], CasOrderingKind::CasSuccess), (&args[n - 1], CasOrderingKind::CasFailure)]
         } else {
             let Some(a) = args.last() else { return };
-            a
+            vec![(a, CasOrderingKind::Simple)]
         };
 
-        let ExprKind::Path(QPath::Resolved(_, path)) = ordering_arg.kind else { return };
-        let rustc_hir::def::Res::Def(_, def_id) = path.res else { return };
+        for (ordering_arg, cas_kind) in ordering_checks {
+            let ExprKind::Path(QPath::Resolved(_, path)) = ordering_arg.kind else { continue };
+            let rustc_hir::def::Res::Def(_, def_id) = path.res else { continue };
 
-        if !cx.tcx.def_path_str(def_id).ends_with("SeqCst") { return; }
+            if !cx.tcx.def_path_str(def_id).ends_with("SeqCst") { continue; }
 
-        let is_ignored = matches!(parent, rustc_hir::Node::Stmt(stmt) if matches!(stmt.kind, rustc_hir::StmtKind::Semi(_)));
-        // M3: guard ka live-range iss atomic ko cover karta hai? (sirf existence nahi)
-        let mutex_live = mutex_guard_live_at(cx, expr.hir_id, expr.span);
-        // M4: iss atomic pe happens-before edge ordered hai? (store-before-spawn / load-after-join)
-        let sync_ordered = external_sync_orders(cx, expr.hir_id, method_name, expr.span);
+            let is_ignored = matches!(parent, rustc_hir::Node::Stmt(stmt) if matches!(stmt.kind, rustc_hir::StmtKind::Semi(_)));
+            // M3: guard ka live-range iss atomic ko cover karta hai? (sirf existence nahi)
+            let mutex_live = mutex_guard_live_at(cx, expr.hir_id, expr.span);
+            // M4: iss atomic pe happens-before edge ordered hai? (store-before-spawn / load-after-join)
+            let sync_ordered = external_sync_orders(cx, expr.hir_id, method_name, expr.span);
 
-        // M1/M3/M4: har branch (Confidence, reason) deta hai.
-        // - mutex_live / sync_ordered ab `Likely` deserve karte hain kyunki hum evidence
-        //   (live-range / happens-before ordering) establish karte hain, sirf proximity nahi.
-        // - Jahan ordering establish NAHI hoti, wahan hum external-sync ka andha claim NAHI
-        //   karte — default Heuristic branch pe gir jaate hain.
-        let (code, advice, confidence, reason) = if is_cas {
-            // M5: CAS ki success ordering SeqCst hai. AcqRel aksar sufficient hota hai
-            // (success side pe Acquire+Release semantics). Kabhi Relaxed auto-suggest nahi
-            // karte — CAS aksar lock-free publish/claim protocol hota hai, isliye conservative.
-            (
-                "LF100",
-                format!("`{}` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required ({} on {}, ~{} cycles).", method_name, rel_inst, arch, rel_cyc),
-                Confidence::Heuristic,
-                "CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency"
-            )
-        } else if is_ignored && method_name.starts_with("fetch_") {
-            (
-                "LF101",
-                format!("Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
-                Confidence::Likely,
-                "discarded RMW result — no thread reads and reacts to this value"
-            )
-        } else if mutex_live {
-            (
-                "LF100",
-                format!("A Mutex/RwLock guard is held across this atomic access. If this atomic is protected by that lock, `Ordering::Relaxed` is sufficient — the lock provides Acquire/Release ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
-                Confidence::Likely,
-                "a lock guard is live (its scope covers this access); lock boundaries already provide ordering"
-            )
-        } else if sync_ordered {
-            let (adv, why) = if method_name == "load" {
-                ("`Ordering::Acquire` is sufficient: this load is ordered after a join/recv, which already provides a happens-before edge", "load happens-after a join/recv synchronization point")
+            // M1/M3/M4: har branch (Confidence, reason) deta hai.
+            // - mutex_live / sync_ordered ab `Likely` deserve karte hain kyunki hum evidence
+            //   (live-range / happens-before ordering) establish karte hain, sirf proximity nahi.
+            // - Jahan ordering establish NAHI hoti, wahan hum external-sync ka andha claim NAHI
+            //   karte — default Heuristic branch pe gir jaate hain.
+            let (code, advice, confidence, reason) = match cas_kind {
+                CasOrderingKind::Simple => {
+                    if is_ignored && method_name.starts_with("fetch_") {
+                        (
+                            "LF101",
+                            format!("Result is discarded. This pure counter does not require synchronization. Use `Ordering::Relaxed` ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
+                            Confidence::Likely,
+                            "discarded RMW result — no thread reads and reacts to this value"
+                        )
+                    } else if mutex_live {
+                        (
+                            "LF100",
+                            format!("A Mutex/RwLock guard is held across this atomic access. If this atomic is protected by that lock, `Ordering::Relaxed` is sufficient — the lock provides Acquire/Release ({} on {}, ~{} cycles).", rel_inst, arch, rel_cyc),
+                            Confidence::Likely,
+                            "a lock guard is live (its scope covers this access); lock boundaries already provide ordering"
+                        )
+                    } else if sync_ordered {
+                        let (adv, why) = if method_name == "load" {
+                            ("`Ordering::Acquire` is sufficient: this load is ordered after a join/recv, which already provides a happens-before edge", "load happens-after a join/recv synchronization point")
+                        } else {
+                            ("`Ordering::Release` is sufficient: this store is ordered before a spawn/send, which already provides a happens-before edge", "store happens-before a spawn/send synchronization point")
+                        };
+                        (
+                            "LF100",
+                            format!("{} ({} on {}, ~{} cycles).", adv, rel_inst, arch, rel_cyc),
+                            Confidence::Likely,
+                            why
+                        )
+                    } else {
+                        let (base_advice, reason) = match method_name {
+                            "store" => if is_aarch64 {
+                                ("Ordering::Release sufficient for stores (~8 cycles `stlr` vs ~30 cycles `dmb ish`)", "cross-thread load might require SeqCst if globally synchronized")
+                            } else {
+                                ("Ordering::Release sufficient for stores on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "cross-thread load might require SeqCst if globally synchronized")
+                            },
+                            "load"  => if is_aarch64 {
+                                ("Ordering::Acquire sufficient for loads (~8 cycles `ldar` vs ~30 cycles `dmb ish`)", "cross-thread store might require SeqCst if globally synchronized")
+                            } else {
+                                ("Ordering::Acquire sufficient for loads on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "cross-thread store might require SeqCst if globally synchronized")
+                            },
+                            _       => ("Ordering::AcqRel or Ordering::Relaxed may be sufficient", "verify no global ordering dependency"),
+                        };
+                        ("LF100", base_advice.to_string(), Confidence::Heuristic, reason)
+                    }
+                }
+                CasOrderingKind::CasSuccess => {
+                    // M5: CAS ki success ordering SeqCst hai. AcqRel aksar sufficient hota hai
+                    // (success side pe Acquire+Release semantics). Kabhi Relaxed auto-suggest nahi
+                    // karte — CAS aksar lock-free publish/claim protocol hota hai, isliye conservative.
+                    (
+                        "LF100",
+                        format!("`{}` uses SeqCst for its success ordering. `Ordering::AcqRel` is usually sufficient unless a global total order across other atomics is required ({} on {}, ~{} cycles).", method_name, rel_inst, arch, rel_cyc),
+                        Confidence::Heuristic,
+                        "CAS success ordering — AcqRel typically suffices, but verify no cross-atomic total-order dependency"
+                    )
+                }
+                CasOrderingKind::CasFailure => {
+                    // v0.6.4 (F-B): failure ordering is the ordering of the *load* observed on CAS
+                    // failure. Failure ordering can only be SeqCst/Acquire/Relaxed — never
+                    // Release/AcqRel — so Acquire is usually sufficient.
+                    (
+                        "LF100",
+                        format!("`{}` uses SeqCst for its failure ordering. `Ordering::Acquire` is usually sufficient — failure ordering is the load observed on CAS failure, which only needs Acquire semantics ({} on {}, ~{} cycles).", method_name, rel_inst, arch, rel_cyc),
+                        Confidence::Heuristic,
+                        "CAS failure ordering — Acquire typically suffices, failure can only be SeqCst/Acquire/Relaxed"
+                    )
+                }
+            };
+
+            // M2: store-load / fence ordering protocol (seqlock, Dekker, IRIW) is genuinely
+            // SeqCst-dependent. Agar aisa pattern iss scope mein dikhe to downgrade khatarnaak hai —
+            // confidence ko Heuristic pe cap karo aur explicit warning note lagao.
+            let barrier_protocol = has_seqcst_barrier_protocol(cx, expr.hir_id);
+            let confidence = if barrier_protocol { Confidence::Heuristic } else { confidence };
+
+            let reduction = if seq_cyc > 0 && seq_cyc > rel_cyc {
+                ((seq_cyc - rel_cyc) as f64 / seq_cyc as f64 * 100.0) as u32
+            } else { 0 };
+
+            // M6: concrete replacement ordering + exact token span.
+            let suggested_ordering = match cas_kind {
+                CasOrderingKind::Simple => {
+                    if is_ignored && method_name.starts_with("fetch_") {
+                        "Relaxed"
+                    } else if mutex_live {
+                        "Relaxed"
+                    } else if sync_ordered {
+                        if method_name == "load" { "Acquire" } else { "Release" }
+                    } else {
+                        match method_name {
+                            "store" => "Release",
+                            "load" => "Acquire",
+                            _ => "Relaxed",
+                        }
+                    }
+                }
+                CasOrderingKind::CasSuccess => "AcqRel",
+                CasOrderingKind::CasFailure => "Acquire",
+            };
+            let replacement = if path.segments.len() > 1 {
+                let prefix: Vec<&str> = path.segments[..path.segments.len() - 1]
+                    .iter()
+                    .map(|s| s.ident.as_str())
+                    .collect();
+                format!("{}::{}", prefix.join("::"), suggested_ordering)
             } else {
-                ("`Ordering::Release` is sufficient: this store is ordered before a spawn/send, which already provides a happens-before edge", "store happens-before a spawn/send synchronization point")
+                suggested_ordering.to_string()
             };
-            (
-                "LF100",
-                format!("{} ({} on {}, ~{} cycles).", adv, rel_inst, arch, rel_cyc),
-                Confidence::Likely,
-                why
-            )
-        } else {
-            let (base_advice, reason) = match method_name {
-                "store" => if is_aarch64 {
-                    ("Ordering::Release sufficient for stores (~8 cycles `stlr` vs ~30 cycles `dmb ish`)", "cross-thread load might require SeqCst if globally synchronized")
-                } else {
-                    ("Ordering::Release sufficient for stores on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "cross-thread load might require SeqCst if globally synchronized")
-                },
-                "load"  => if is_aarch64 {
-                    ("Ordering::Acquire sufficient for loads (~8 cycles `ldar` vs ~30 cycles `dmb ish`)", "cross-thread store might require SeqCst if globally synchronized")
-                } else {
-                    ("Ordering::Acquire sufficient for loads on x86 TSO (free `mov` vs ~88 cycles `lock; mfence`)", "cross-thread store might require SeqCst if globally synchronized")
-                },
-                _       => ("Ordering::AcqRel or Ordering::Relaxed may be sufficient", "verify no global ordering dependency"),
-            };
-            ("LF100", base_advice.to_string(), Confidence::Heuristic, reason)
-        };
+            let fix_span = ordering_arg.span;
+            let fix_applicability = confidence.applicability();
 
-        // M2: store-load / fence ordering protocol (seqlock, Dekker, IRIW) is genuinely
-        // SeqCst-dependent. Agar aisa pattern iss scope mein dikhe to downgrade khatarnaak hai —
-        // confidence ko Heuristic pe cap karo aur explicit warning note lagao (kabhi
-        // MachineApplicable nahi banega v0.6.0 mein).
-        let barrier_protocol = has_seqcst_barrier_protocol(cx, expr.hir_id);
-        let confidence = if barrier_protocol { Confidence::Heuristic } else { confidence };
-
-        let reduction = if seq_cyc > 0 && seq_cyc > rel_cyc {
-            ((seq_cyc - rel_cyc) as f64 / seq_cyc as f64 * 100.0) as u32
-        } else { 0 };
-
-        // M6 (v0.6.0 groundwork): concrete replacement ordering + exact token span.
-        // Ye woh weaker ordering hai jo upar wali branch imply karti hai.
-        let suggested_ordering = if is_cas {
-            "AcqRel"
-        } else if is_ignored && method_name.starts_with("fetch_") {
-            "Relaxed"
-        } else if mutex_live {
-            "Relaxed"
-        } else if sync_ordered {
-            if method_name == "load" { "Acquire" } else { "Release" }
-        } else {
-            match method_name {
-                "store" => "Release",
-                "load" => "Acquire",
-                _ => "Relaxed",
-            }
-        };
-        // `Ordering::SeqCst` (qualified) → prefix rakho; bare `SeqCst` → bare replacement.
-        // `path` upar ordering_arg se aata hai; iske segments se decide karte hain.
-        let replacement = if path.segments.len() > 1 {
-            let prefix: Vec<&str> = path.segments[..path.segments.len() - 1]
-                .iter()
-                .map(|s| s.ident.as_str())
-                .collect();
-            format!("{}::{}", prefix.join("::"), suggested_ordering)
-        } else {
-            suggested_ordering.to_string()
-        };
-        let fix_span = ordering_arg.span;
-        let fix_applicability = confidence.applicability();
-
-        span_lint_and_then(
-            cx,
-            LINEFAULT_MEMORY_ORDERING,
-            expr.span,
-            format!("[{}] `{}` uses SeqCst ({}, ~{} cycles) — stronger than required.", code, method_name, seq_inst, seq_cyc),
-            |diag| {
-                diag.help(advice);
-                if reduction > 0 {
-                    diag.note(format!("estimated gain: ~{}% reduction in barrier overhead on this operation", reduction));
+            span_lint_and_then(
+                cx,
+                LINEFAULT_MEMORY_ORDERING,
+                expr.span,
+                format!("[{}] `{}` uses SeqCst ({}, ~{} cycles) — stronger than required.", code, method_name, seq_inst, seq_cyc),
+                |diag| {
+                    diag.help(advice);
+                    if reduction > 0 {
+                        diag.note(format!("estimated gain: ~{}% reduction in barrier overhead on this operation", reduction));
+                    }
+                    if barrier_protocol {
+                        diag.note("a store-load / SeqCst-fence ordering pattern (e.g. seqlock, Dekker, or IRIW) is present in this scope — SeqCst may be REQUIRED here. Do NOT downgrade without review.");
+                    }
+                    diag.note(format!("confidence: {} — {}", confidence.label(), reason));
+                    diag.span_suggestion(
+                        fix_span,
+                        format!("replace with `Ordering::{}`", suggested_ordering),
+                        replacement,
+                        fix_applicability,
+                    );
                 }
-                if barrier_protocol {
-                    diag.note("a store-load / SeqCst-fence ordering pattern (e.g. seqlock, Dekker, or IRIW) is present in this scope — SeqCst may be REQUIRED here. Do NOT downgrade without review.");
-                }
-                diag.note(format!("confidence: {} — {}", confidence.label(), reason));
-                // M6: structured, machine-consumable fix. v0.6.0 auto-fixer isi ko apply karega.
-                // Applicability confidence se derive hoti hai — Heuristic = MaybeIncorrect
-                // (cargo fix auto-apply nahi karega), Likely/Proven = MachineApplicable.
-                diag.span_suggestion(
-                    fix_span,
-                    format!("replace with `Ordering::{}`", suggested_ordering),
-                    replacement,
-                    fix_applicability,
-                );
-            }
-        );
+            );
+        }
     }
 }
 

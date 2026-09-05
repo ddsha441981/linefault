@@ -1,5 +1,5 @@
 warning: [LF100] `compare_exchange` uses SeqCst (mfence, ~88 cycles) — stronger than required.
-  --> $DIR/cas_refcount.rs:15:9
+  --> $DIR/cas_refcount.rs:16:9
    |
 LL | /         self.count
 LL | |             .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed)
@@ -13,7 +13,7 @@ LL | |             .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::R
    = note: `#[warn(linefault_memory_ordering)]` on by default
 
 warning: [LF100] `compare_exchange_weak` uses SeqCst (mfence, ~88 cycles) — stronger than required.
-  --> $DIR/cas_refcount.rs:22:9
+  --> $DIR/cas_refcount.rs:23:9
    |
 LL | /         self.count
 LL | |             .compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed)

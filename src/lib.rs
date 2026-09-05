@@ -114,6 +114,8 @@ pub struct StructRiskInfo {
     pub has_const_generic: bool,
     pub valid_primitives: Vec<(usize, String, u64, rustc_span::Span, bool)>,
     pub field_classes: std::collections::HashMap<usize, mir_usage::ConcurrencyClass>,
+    // v0.6.4 (F-A): None for structs, Some(variant_idx) for enum variants.
+    pub variant_idx: Option<u32>,
 }
 
 pub struct Linefault {
@@ -901,6 +903,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                         has_const_generic: has_const_generic_estimate.get(),
                         valid_primitives: valid_prim_cloned,
                         field_classes: field_classes.clone(),
+                        variant_idx: None,
                     });
                 }
             }
@@ -972,6 +975,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
                             has_const_generic: has_const_generic_estimate.get(),
                             valid_primitives: valid_prim_cloned,
                             field_classes: field_classes.clone(),
+                            variant_idx: Some(variant_idx.as_u32()),
                         });
                     }
                 }
@@ -1066,7 +1070,7 @@ impl<'tcx> LateLintPass<'tcx> for Linefault {
             // Now call mir_usage
             let usage_report = mir_usage::analyze_struct_usage_from_methods(cx, def_id, &methods_to_analyze);
             let field_indices: Vec<usize> = info.valid_primitives.iter().map(|p| p.0).collect();
-            let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &info.field_classes);
+            let usage_score = mir_usage::compute_usage_score(&usage_report, &field_indices, &info.field_classes, info.variant_idx);
             
             let has_init_once = info.field_classes.values().any(|c| matches!(c, mir_usage::ConcurrencyClass::InitOnceSync));
             let (confidence, raw_score) = mir_usage::compute_confidence(info.total_structural, usage_score, has_init_once);
