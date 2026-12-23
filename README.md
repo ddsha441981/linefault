@@ -7,7 +7,7 @@
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
   [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
   [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
-  [![GitHub Release](https://img.shields.io/github/v/release/ddsha441981/linefault.svg)](https://github.com/ddsha441981/linefault/releases)
+  [![Release](https://img.shields.io/badge/release-v0.6.5-green.svg)](https://github.com/ddsha441981/linefault/releases)
 </div>
 
 <br/>
@@ -235,7 +235,24 @@ cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
 
 See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
-Run LineFault on your repository:
+### Option 1 — Use a tagged GitHub release (recommended)
+
+Point dylint at a tagged LineFault release in your project's `Cargo.toml` — dylint downloads and builds it for you:
+
+```toml
+[workspace.metadata.dylint]
+libraries = [
+    { git = "https://github.com/ddsha441981/linefault", tag = "v0.6.5" },
+]
+```
+
+Then run it on your project:
+```bash
+cargo dylint --all
+```
+
+### Option 2 — Build locally from source
+
 ```bash
 # Clone the linter
 git clone https://github.com/ddsha441981/linefault.git
