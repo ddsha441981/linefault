@@ -5,7 +5,7 @@
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
   [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
   [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
-  [![crates.io](https://img.shields.io/crates/v/linefault.svg)](https://crates.io/crates/linefault)
+  [![GitHub Release](https://img.shields.io/github/v/release/ddsha441981/linefault.svg)](https://github.com/ddsha441981/linefault/releases)
 </div>
 
 <br/>
@@ -228,7 +228,7 @@ In the standard library's `RwLock` (Issue #117470), false sharing occurred betwe
 You must have `cargo-dylint` installed. LineFault relies on compiler internals, so it runs on a specific nightly toolchain.
 
 ```bash
-cargo install cargo-dylint dylint-link
+cargo install cargo-dylint@6.0.1 dylint-link@6.0.1
 ```
 
 Run LineFault on your repository:
