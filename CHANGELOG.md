@@ -2,13 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+- - -
+
+## [0.6.5] - 2026-12-23
+### Theme: toolchain unblock + repository hygiene (no lint behaviour change)
+Upstream `rust-clippy` renamed its default branch `master` → `main` (Dec 2026), which broke fresh
+`dylint` 6.0.1 driver builds. This release moves to dylint 6.3.2, adds secret scanning and changelog
+automation. No lint logic changed — LF diagnostics are identical to v0.6.4.
+
 ### Infrastructure
 - **dylint 6.0.1 → 6.3.2** (`Cargo.toml`, `Cargo.lock`, `.github/workflows/ci.yml`, `README.md`):
   upstream `dylint_internal 6.0.1` resolves Clippy's default branch as `master`, which broke
   driver builds after `rust-clippy` renamed it to `main` (Dec 2026). dylint 6.3.0 added
   `main` support and a `DYLINT_CLIPPY_REPO` override. Pinned to `=6.3.2` because 6.4.0+ require
   rustc 1.98 while the project's `rust-toolchain` is nightly-2026-04-16 (rustc 1.97).
+- **CI:** `cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2` (`--locked` avoids pulling
+  newer `cargo-util` releases that need rustc 1.98).
+- **Secret scanning:** `.github/workflows/gitleaks.yml` runs gitleaks on every push/PR to `main`.
+- **Changelog automation:** cocogitto (`cog.toml` + `scripts/changelog_template.md`) generates
+  release sections from Conventional Commits; historical entries below are preserved verbatim.
+
+### Docs
+- README: removed the About the Author / registries / publications block; added the LineFault logo
+  (`assets/logo.png`); replaced the dead crates.io badge (the crate is not published) with a GitHub
+  Release badge; pinned the `cargo-dylint` install command.
+- CONTRIBUTING: pinned the tool install command and documented the Conventional Commits convention.
+- v0.6.5 is a toolchain/hygiene release, so the v0.6.4 validation table still applies unchanged.
 
 ## [0.6.4] - 2026-09-05
 ### Theme: enum variant usage isolation (false LF200) + CAS failure-ordering coverage
