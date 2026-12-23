@@ -380,26 +380,6 @@ struct State {
 
 ---
 
-## About the Author
-
-**Deendayal Kumawat**  
-
-📬 **Email:** [deendayal_kumawat@hotmail.com](mailto:deendayal_kumawat@hotmail.com)  
-🔗 **LinkedIn:** [deendayal-kumawat](https://www.linkedin.com/in/deendayal-kumawat/)  
-🐙 **GitHub:** [ddsha441981](https://github.com/ddsha441981)  
-🆇 **X (Twitter):** [@ddsha44198](https://x.com/ddsha44198)  
-✍️ **Medium:** [@ddsha441981](https://medium.com/@ddsha441981)  
-
-### Registries & Artifacts
-- 🦀 **Crates.io:** [ddsha441981](https://crates.io/users/ddsha441981)
-- ☕ **Maven Central:** [io.github.ddsha441981](https://mvnrepository.com/artifact/io.github.ddsha441981)
-- 🐳 **Docker Hub:** [ripdedup](https://hub.docker.com/u/ripdedup)
-
-### Recent Publications
-- **Research Paper:** Kumawat, D. (2026). *Project Lethe: Edge Intelligence and Continual Learning System Architecture (4.2.0)*. Zenodo. [DOI: 10.5281/zenodo.20531995](https://doi.org/10.5281/zenodo.20531995)
-
----
-
 ## 📜 License
 
 Licensed under either of:
