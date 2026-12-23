@@ -1,11 +1,13 @@
 <div align="center">
-  <h1>🦀 LineFault</h1>
+  <img src="assets/logo.png" alt="LineFault Logo"
+       width="180"
+       height="180">
   <p><strong>A zero-overhead static analysis tool to detect cache-line false sharing risks in Rust concurrent structs.</strong></p>
 
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
   [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
   [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
-  [![crates.io](https://img.shields.io/crates/v/linefault.svg)](https://crates.io/crates/linefault)
+  [![GitHub Release](https://img.shields.io/github/v/release/ddsha441981/linefault.svg)](https://github.com/ddsha441981/linefault/releases)
 </div>
 
 <br/>
@@ -228,7 +230,7 @@ In the standard library's `RwLock` (Issue #117470), false sharing occurred betwe
 You must have `cargo-dylint` installed. LineFault relies on compiler internals, so it runs on a specific nightly toolchain.
 
 ```bash
-cargo install cargo-dylint dylint-link
+cargo install cargo-dylint@6.0.1 dylint-link@6.0.1
 ```
 
 Run LineFault on your repository:
@@ -377,26 +379,6 @@ struct State {
     read_count: AtomicUsize,
 }
 ```
-
----
-
-## About the Author
-
-**Deendayal Kumawat**  
-
-📬 **Email:** [deendayal_kumawat@hotmail.com](mailto:deendayal_kumawat@hotmail.com)  
-🔗 **LinkedIn:** [deendayal-kumawat](https://www.linkedin.com/in/deendayal-kumawat/)  
-🐙 **GitHub:** [ddsha441981](https://github.com/ddsha441981)  
-🆇 **X (Twitter):** [@ddsha44198](https://x.com/ddsha44198)  
-✍️ **Medium:** [@ddsha441981](https://medium.com/@ddsha441981)  
-
-### Registries & Artifacts
-- 🦀 **Crates.io:** [ddsha441981](https://crates.io/users/ddsha441981)
-- ☕ **Maven Central:** [io.github.ddsha441981](https://mvnrepository.com/artifact/io.github.ddsha441981)
-- 🐳 **Docker Hub:** [ripdedup](https://hub.docker.com/u/ripdedup)
-
-### Recent Publications
-- **Research Paper:** Kumawat, D. (2026). *Project Lethe: Edge Intelligence and Continual Learning System Architecture (4.2.0)*. Zenodo. [DOI: 10.5281/zenodo.20531995](https://doi.org/10.5281/zenodo.20531995)
 
 ---
 
