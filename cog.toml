@@ -1,0 +1,33 @@
+# Cocogitto (cog) configuration — Conventional Commits + CHANGELOG generation.
+#
+# Release flow:
+#   cog bump --version X.Y.Z
+# updates the version in Cargo.toml + Cargo.lock, prepends the generated section to
+# CHANGELOG.md (above the `- - -` marker) and creates the lightweight `vX.Y.Z` tag.
+ignore_merge_commits = true
+tag_prefix = "v"
+skip_ci = "[skip ci]"
+skip_untracked = true
+
+pre_bump_hooks = [
+  "sed -i -E 's/^version = \"[0-9]+\\.[0-9]+\\.[0-9]+\"/version = \"{{version}}\"/' Cargo.toml",
+  "sed -i -E '/^name = \"linefault\"/{n;s/^version = \".*\"/version = \"{{version}}\"/}' Cargo.lock",
+]
+
+[commit_types]
+feat = { changelog_title = "Added" }
+fix = { changelog_title = "Fixed" }
+refactor = { changelog_title = "Changed" }
+perf = { changelog_title = "Performance" }
+docs = { changelog_title = "Docs" }
+test = { changelog_title = "Tests" }
+ci = { changelog_title = "CI" }
+chore = { changelog_title = "Infrastructure" }
+style = { changelog_title = "Style", omit_from_changelog = true }
+build = { changelog_title = "Build", omit_from_changelog = true }
+release = { changelog_title = "Release", omit_from_changelog = true }
+spike = { changelog_title = "Spike", omit_from_changelog = true }
+
+[changelog]
+path = "CHANGELOG.md"
+template = "scripts/changelog_template.md"

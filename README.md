@@ -233,6 +233,8 @@ You must have `cargo-dylint` installed. LineFault relies on compiler internals, 
 cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
 ```
 
+See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+
 Run LineFault on your repository:
 ```bash
 # Clone the linter
@@ -324,6 +326,8 @@ They solve different problems.
 
 <a name="-real-world-validation"></a>
 ### 🛡️ Real-World Validation
+
+> **v0.6.5 is a toolchain/hygiene release** (dylint 6.3.2 upgrade, docs/CI fixes) — lint behaviour is identical to v0.6.4, so the measurements below still apply as-is.
 
 *Last run: LineFault v0.6.4 (branch `fix/v0.6.4-enum-usage-isolation`, commit `ab40ba3`), 2026-08-25, Rust nightly-2026-04-16, x86_64 (128-byte cache line). Cold run — every panel crate `cargo clean`ed first. Counts are `warning: [LF…]` headers from the `scripts/run_verification.sh` harness; per-crate panel SHAs and full detail in [`scripts/verification_latest.md`](scripts/verification_latest.md).*
 

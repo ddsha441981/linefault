@@ -10,7 +10,7 @@ Because LineFault uses compiler internals via `dylint`, it relies heavily on the
 ### 1. Prerequisites
 Ensure you have Rust installed via [rustup](https://rustup.rs/). You will also need the `cargo-dylint` tool:
 ```bash
-cargo install cargo-dylint dylint-link
+cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
 ```
 
 ### 2. Clone and Build
@@ -65,6 +65,7 @@ When you're ready to submit your code:
 2. **Lint your code:** Run `cargo clippy -- -D warnings`
 3. **Run tests:** Ensure `cargo test --lib ui` passes cleanly.
 4. **Descriptive PR:** Open a PR describing *what* you changed and *why*. If your PR modifies the structural confidence logic, please include the `run_verification.sh` output in your PR description.
+5. **Conventional Commits:** Use [Conventional Commits](https://www.conventionalcommits.org/) subjects (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`, …). `CHANGELOG.md` sections are generated from them with [cocogitto](https://docs.cocogitto.io/) (`cog.toml`); `cog check` verifies a range.
 
 ## 🧠 Architecture Overview for Contributors
 
