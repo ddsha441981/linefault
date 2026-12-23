@@ -12,6 +12,7 @@ skip_untracked = true
 pre_bump_hooks = [
   "sed -i -E 's/^version = \"[0-9]+\\.[0-9]+\\.[0-9]+\"/version = \"{{version}}\"/' Cargo.toml",
   "sed -i -E '/^name = \"linefault\"/{n;s/^version = \".*\"/version = \"{{version}}\"/}' Cargo.lock",
+  "sed -i -E 's/release-v[0-9]+\\.[0-9]+\\.[0-9]+-green/release-v{{version}}-green/' README.md",
 ]
 
 [commit_types]
