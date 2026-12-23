@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+### Infrastructure
+- **dylint 6.0.1 → 6.3.2** (`Cargo.toml`, `Cargo.lock`, `.github/workflows/ci.yml`, `README.md`):
+  upstream `dylint_internal 6.0.1` resolves Clippy's default branch as `master`, which broke
+  driver builds after `rust-clippy` renamed it to `main` (Dec 2026). dylint 6.3.0 added
+  `main` support and a `DYLINT_CLIPPY_REPO` override. Pinned to `=6.3.2` because 6.4.0+ require
+  rustc 1.98 while the project's `rust-toolchain` is nightly-2026-04-16 (rustc 1.97).
+
 ## [0.6.4] - 2026-09-05
 ### Theme: enum variant usage isolation (false LF200) + CAS failure-ordering coverage
 Two P1 findings from the v0.6.3 review (`plan/findings_v0.6.3_gstack_review.md`), plus a
