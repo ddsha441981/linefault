@@ -1,5 +1,5 @@
 <div align="center">
-  <h1>🦀 LineFault</h1>
+  <img src="assets/linefault-icon.png" alt="LineFault">
   <p><strong>A zero-overhead static analysis tool to detect cache-line false sharing risks in Rust concurrent structs.</strong></p>
 
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
