@@ -235,7 +235,24 @@ cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
 
 See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
-Run LineFault on your repository:
+### Option 1 — Use a tagged GitHub release (recommended)
+
+Point dylint at a tagged LineFault release in your project's `Cargo.toml` — dylint downloads and builds it for you:
+
+```toml
+[workspace.metadata.dylint]
+libraries = [
+    { git = "https://github.com/ddsha441981/linefault", tag = "v0.6.5" },
+]
+```
+
+Then run it on your project:
+```bash
+cargo dylint --all
+```
+
+### Option 2 — Build locally from source
+
 ```bash
 # Clone the linter
 git clone https://github.com/ddsha441981/linefault.git
