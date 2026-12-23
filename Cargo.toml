@@ -12,12 +12,12 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "f6d310692116e9a527ce6d0b3526c965d9c5d7b9" }
-dylint_linting = "6.0.1"
+dylint_linting = "=6.3.2"
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.8"
 
 [dev-dependencies]
-dylint_testing = "6.0.1"
+dylint_testing = "=6.3.2"
 
 [package.metadata.rust-analyzer]
 rustc_private = true

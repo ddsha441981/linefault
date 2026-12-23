@@ -230,7 +230,7 @@ In the standard library's `RwLock` (Issue #117470), false sharing occurred betwe
 You must have `cargo-dylint` installed. LineFault relies on compiler internals, so it runs on a specific nightly toolchain.
 
 ```bash
-cargo install cargo-dylint@6.0.1 dylint-link@6.0.1
+cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
 ```
 
 Run LineFault on your repository:
