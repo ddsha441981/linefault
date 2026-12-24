@@ -3,7 +3,8 @@
        width="180"
        height="180">
   <p><strong>A zero-overhead static analysis tool to detect cache-line false sharing risks in Rust concurrent structs.</strong></p>
-
+  
+  [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/linefault/)
   [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://opensource.org/licenses)
   [![Rust: Nightly](https://img.shields.io/badge/Rust-Nightly-orange.svg)](https://rust-lang.github.io/rustup/concepts/channels.html#nightly-channel)
   [![Build Status](https://github.com/ddsha441981/linefault/actions/workflows/ci.yml/badge.svg)](https://github.com/ddsha441981/linefault/actions)
